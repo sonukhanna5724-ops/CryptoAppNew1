@@ -1,6 +1,8 @@
 import { bucket, CandleBook, change, FRAMES, getCandles, getTickers, number, priceFormat,
   rateLimitRemaining, readCandle, shiftBucket, SOCKET, sourceStep } from "./market-data.mjs";
 import { createMarketPicker } from "./market-picker.mjs";
+import { emaOverlay } from "./algo/strategy.mjs";
+import { paperSymbols, publishCatalog, publishConnection, publishMessage, wire } from "./algo/wire.mjs";
 import { CHART_TYPES, EVENT_TYPES, initChartSettings, loadChartSettings } from "./chart-settings.mjs";
 import { EventProjection, heikinAshi } from "./chart-projections.mjs";
 import { EventSeries, eventIndex, eventRow, eventTime } from "./event-series.mjs";
@@ -32,7 +34,7 @@ let chartType = CHART_TYPES.includes(savedType) ? savedType : "candlestick";
 const eventSettings = Object.fromEntries(EVENT_TYPES.map((type) => [type, loadChartSettings(type, loadSetting(type))]));
 const eventMode = () => EVENT_TYPES.includes(chartType);
 const marketTick = () => products.get(view.symbol)?.tick ?? (view.symbol === "BTCUSD" ? 0.5 : undefined);
-let series, projection, previewBrick, transformed = [], rawRange;
+let series, projection, previewBrick, transformed = [], rawRange, tradeOverlay;
 const candleStamp = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short",
 });
@@ -323,6 +325,7 @@ function paintSnapshot(ctx) {
   }
   if (!products.has(ctx.symbol)) setPrecision();
   showLatestLegend();
+  if (tradeOverlay?.ctx === ctx && tradeOverlay.lines) drawTradeOverlay();
   updateHistoryStatus(ctx);
 }
 
@@ -376,7 +379,7 @@ function updateHistoryStatus(ctx) {
 
 async function loadHistory(ctx, older = false) {
   const type = older ? "older" : "recent";
-  if (ctx !== view || ctx[type]) return;
+  if (ctx !== view || ctx[type] || (ctx.historical && !older)) return;
   if (older && (ctx.book.coveredFrom === null || ctx.endOfHistory ||
       (eventMode() && projection?.bars.length >= eventSettings[chartType].maxBars))) return;
   if (rateLimitRemaining()) return updateHistoryStatus(ctx);
@@ -431,6 +434,7 @@ $("older").addEventListener("click", () => loadHistory(view, true));
 
 function acceptCandle(message) {
   const ctx = view, { frame, book } = ctx;
+  if (ctx.historical) return false;
   const candle = readCandle(Math.floor(number(message.cst) / 1e6), message.o, message.h, message.l, message.c, message.v);
   const time = number(message.ts);
   if (!candle || !fresh(time) || time / 1e6 < candle.time || candle.time < (book.coveredFrom ?? 0)) return false;
@@ -563,6 +567,7 @@ const picker = createMarketPicker({
   },
   onProducts(catalog) {
     products = catalog;
+    publishCatalog(catalog);
     productLabel();
     setPrecision();
     if (eventMode()) { syncEventSeries(); showLatestLegend(); }
@@ -571,8 +576,9 @@ const picker = createMarketPicker({
   },
 });
 
-function selectView(symbol, label) {
-  if (view?.symbol === symbol && view.label === label) return;
+function selectView(symbol, label, historical = false) {
+  if (view?.symbol === symbol && view.label === label && !view.historical && !historical) return;
+  clearTradeOverlay();
   const differentMarket = view?.symbol !== symbol;
   if (view) {
     view.recent?.abort(); view.older?.abort();
@@ -580,8 +586,8 @@ function selectView(symbol, label) {
     clearTimeout(backfillTimer);
   }
   const frame = FRAMES[label];
-  const book = bookFor(symbol, label, frame);
-  view = { symbol, label, frame, book, pending: new Set(), latestSource: 0 };
+  const book = historical ? new CandleBook(frame) : bookFor(symbol, label, frame);
+  view = { symbol, label, frame, book, historical, pending: new Set(), latestSource: 0 };
   displayed = []; userMoved = false; hovering = false;
   rawRange = null;
   if (differentMarket) {
@@ -626,6 +632,9 @@ function reconcileSubscriptions() {
   const names = ["ticker", "trades", "candlestick_" + frame.source];
   if (products.get(symbol)?.type === "perpetual_futures" || quote.perpetual) names.push("funding_rate");
   const desired = new Map(names.map((name) => [name + ":" + symbol, { name, symbols: [symbol] }]));
+  for (const market of paperSymbols) {
+    for (const name of ["trades", "funding_rate"]) desired.set(name + ":" + market, { name, symbols: [market] });
+  }
   sendChannels("unsubscribe", [...pendingSubscriptions].filter(([key]) => !desired.has(key)).map(([, channel]) => channel));
   sendChannels("subscribe", [...desired].filter(([key]) => !pendingSubscriptions.has(key)).map(([, channel]) => channel));
   pendingSubscriptions = desired;
@@ -649,6 +658,7 @@ function markMarketTime(timestamp) {
 }
 
 function onMessage(message) {
+  publishMessage(message);
   if (message.type === "heartbeat" && Number.isFinite(message.ts_publish)) {
     skewMs = Date.now() - message.ts_publish / 1000;
     return;
@@ -682,6 +692,7 @@ function connect() {
   stream.onopen = () => {
     openedAt = Date.now();
     pendingSubscriptions.clear();
+    publishConnection(true);
     lastMarketMessage = 0;
     setConnection("Waiting for live data…");
     stream.send(JSON.stringify({ type: "enable_heartbeat" }));
@@ -699,6 +710,7 @@ function connect() {
   };
   stream.onclose = () => {
     if (stream !== socket) return;
+    publishConnection(false);
     lastMarketMessage = 0;
     if (previewBrick) { refreshProvisional(); showLatestLegend(); }
     setConnection(`Reconnecting in ${Math.ceil(retry / 1000)}s…`);
@@ -722,7 +734,76 @@ $("tf").addEventListener("click", (event) => {
   if (label) selectView(view.symbol, label);
 });
 
+function clearTradeOverlay() {
+  if (!tradeOverlay) return;
+  tradeOverlay.request.abort();
+  for (const line of tradeOverlay.lines ?? []) chart.removeSeries(line);
+  for (const line of tradeOverlay.levels ?? []) series.removePriceLine(line);
+  series.setMarkers([]);
+  tradeOverlay = null;
+  $("algoTradeChart").hidden = true;
+}
+
+function drawTradeOverlay() {
+  const { trade, lines } = tradeOverlay;
+  const rows = emaOverlay(displayed);
+  for (const [index, key] of ["fast", "slow", "trend"].entries()) {
+    lines[index].setData(rows.map((row) => ({ time: row.time + IST, value: row[key] })));
+  }
+  const times = new Set(displayed.map((bar) => bar.time));
+  const marks = [
+    [trade.entryTime, "Entry · " + (trade.direction === 1 ? "Long" : "Short"), "#3584df", "belowBar", "arrowUp"],
+    [trade.exitTime, "Exit", "#cf6b37", "aboveBar", "arrowDown"],
+  ].map(([value, text, color, position, shape]) => ({ time: bucket(value, view.frame), text, color, position, shape }))
+    .filter((mark) => times.has(mark.time)).map((mark) => ({ ...mark, time: mark.time + IST }));
+  series.setMarkers(marks.sort((a, b) => a.time - b.time));
+}
+
+async function showTradeOnChart(trade) {
+  if (chartType !== "candlestick") {
+    $("chartType").value = "candlestick";
+    changeChartType("candlestick");
+  }
+  selectView(trade.symbol, "3m", true);
+  const ctx = view;
+  const request = new AbortController();
+  tradeOverlay = { trade, ctx, request };
+  $("algoTradeChart").hidden = false;
+  const title = `${trade.direction === 1 ? "Long" : "Short"} ${trade.symbol} · Net ₹${trade.net.toFixed(2)} · Entry ${stamp(trade.entryTime)} · Exit ${stamp(trade.exitTime)}`;
+  $("algoTradeDetails").textContent = title + " · Loading historical 3m candles…";
+  const first = bucket(trade.entryTime, ctx.frame) - 120 * 180;
+  const last = Math.min(exchangeNow(), bucket(trade.exitTime, ctx.frame) + 40 * 180);
+  const long = last - first > 7 * 86400;
+  const windows = long ? [[first, first + 160 * 180], [bucket(trade.exitTime, ctx.frame) - 120 * 180, last]] : [[first, last]];
+  try {
+    for (const [from, to] of windows) {
+      const rows = await getCandles(trade.symbol, ctx.frame, from, to, request.signal);
+      request.signal.throwIfAborted();
+      ctx.book.merge(rows, from, to, ctx.book.revision, exchangeNow());
+    }
+    const colors = ["#38a6db", "#d68425", "#9a72db"];
+    tradeOverlay.lines = colors.map((color) => chart.addLineSeries({ color, lineWidth: 2, lastValueVisible: false, priceLineVisible: false }));
+    tradeOverlay.levels = [["Stop", trade.stop, "#d34a5a"], ["Target", trade.target, "#138d75"]]
+      .map(([title, price, color]) => series.createPriceLine({ title, price, color, lineWidth: 1,
+        lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true }));
+    paintSnapshot(ctx);
+    if (displayed.length) scale.fitContent();
+    $("algoTradeDetails").textContent = title + " · EMA7 blue · EMA12 amber · EMA30 purple" +
+      (long ? " · Showing the entry and exit windows" : "") + (!displayed.length ? " · Delta returned no candles" : "");
+  } catch (error) {
+    if (!request.signal.aborted) $("algoTradeDetails").textContent = title + " · History unavailable: " + error.message;
+  }
+}
+
+wire.addEventListener("subscriptions", reconcileSubscriptions);
+wire.addEventListener("trade", ({ detail }) => showTradeOnChart(detail));
+$("closeAlgoOverlay").addEventListener("click", () => selectView(view.symbol, view.label));
+
 function changeChartType(type) {
+  if (view?.historical) {
+    if (type === "candlestick") return;
+    selectView(view.symbol, view.label);
+  }
   const wasEvent = eventMode();
   const range = userMoved && scale.getVisibleLogicalRange();
   if (!wasEvent && EVENT_TYPES.includes(type)) rawRange = range;

@@ -213,13 +213,25 @@ export async function getProducts() {
       const { symbol, contract_type: type, description, underlying_asset: asset, tick_size: tick, launch_time: launch } = product;
       const name = type === "perpetual_futures" && asset?.name ? `${asset.name} perpetual` :
         description || asset?.name || symbol;
-      products.set(symbol, { symbol, name, type, asset: asset?.symbol, tick, launch: Date.parse(launch) / 1000 });
+      products.set(symbol, { symbol, name, type, asset: asset?.symbol, tick, launch: Date.parse(launch) / 1000,
+        contract: {
+          unit: product.contract_unit_currency, multiplier: number(product.contract_value),
+          notional: product.notional_type, quote: product.quoting_asset?.symbol, settle: product.settling_asset?.symbol,
+          margin: number(product.initial_margin) / 100, fee: number(product.taker_commission_rate),
+          maxQuantity: number(product.position_size_limit), maxNotional: number(product.max_leverage_notional), reduceOnly: product.product_specs?.only_reduce_only_orders_allowed,
+          fundingStep: number(product.product_specs?.rate_exchange_interval),
+        },
+      });
     }
     after = meta?.after;
     if (after && cursors.has(after)) throw new Error("Delta returned a repeated market cursor.");
     cursors.add(after);
   } while (after);
   return products;
+}
+
+export async function getExchangeSettings(signal) {
+  return (await request("/settings", null, signal)).result;
 }
 
 export async function getTickers(symbol) {

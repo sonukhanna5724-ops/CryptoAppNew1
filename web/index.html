@@ -15,9 +15,14 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="algo/algo.css">
 </head>
 <body>
-<main class="app">
+<nav class="terminal-nav" aria-label="Terminal workspace">
+  <button type="button" id="chartWorkspace" aria-pressed="true">Charts</button>
+  <button type="button" id="algoWorkspace" aria-pressed="false">Algo Trading</button>
+</nav>
+<main class="app" id="chartWorkspacePane">
   <header class="top">
     <div class="market">
       <button type="button" class="market-trigger" id="marketButton" aria-label="Select market"
@@ -74,6 +79,10 @@
       <div id="eventLegend" class="mono"></div>
       <div id="eventStatus" role="status"></div>
     </div>
+    <div id="algoTradeChart" class="chart-details muted small" hidden>
+      <div id="algoTradeDetails"></div>
+      <button type="button" class="secondary" id="closeAlgoOverlay">Clear trade overlay</button>
+    </div>
     <div id="chart"></div>
   </section>
 
@@ -82,6 +91,79 @@
       <button type="button" id="older" class="secondary" hidden>Load earlier candles</button></div>
     <span>TradingView Lightweight Charts™ © 2023 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView, Inc.</a> · Data: Delta Exchange India (public API)</span>
   </footer>
+</main>
+<main class="algo" id="algoWorkspacePane" hidden>
+  <header class="algo-heading"><h1>Algo Trading</h1><span>Delta Exchange India · Virtual funds</span></header>
+  <nav id="algoNav" class="algo-nav" aria-label="Algo Trading sections"></nav>
+  <p id="algoNotice" role="status" hidden></p>
+  <section class="algo-panel" id="strategyPane" aria-label="Strategies">
+    <h2>EMA 7-12-30 Crossover</h2>
+    <div class="algo-status" id="strategyStatus"></div>
+    <dl class="algo-metrics" id="strategyMetrics"></dl>
+    <div class="algo-actions" id="strategyActions"></div>
+    <ul class="algo-markets" id="strategyMarkets" aria-label="Instrument availability"></ul>
+  </section>
+  <section class="algo-panel" id="backtestPane" aria-label="Backtesting" hidden>
+    <h2>Backtesting</h2>
+    <form id="backtestForm" class="algo-form">
+      <label>First day (IST)<input name="from" type="date" required></label>
+      <label>Last day (IST)<input name="to" type="date" required></label>
+      <fieldset><legend>Coins</legend><div class="algo-coins" id="replayCoins"></div></fieldset>
+      <div class="algo-actions"><button type="submit" class="algo-primary">Run backtest</button>
+        <button type="button" id="cancelReplay" disabled>Cancel</button> <button type="button" data-section="settings">Strategy settings</button></div>
+    </form>
+    <p id="replayStatus" role="status">Uses closed 3-minute candles and next-open fills.</p>
+    <dl class="algo-metrics" id="replayMetrics"></dl>
+  </section>
+  <section class="algo-panel" id="paperPane" aria-label="Live Paper Trading" hidden>
+    <h2>Live Paper Trading</h2>
+    <p>Paper execution requires an open, visible tab and a working public feed. Pause continues monitoring open positions. Stop suspends all paper execution.</p>
+    <div class="algo-status" id="paperStatus"></div>
+    <div class="algo-actions" id="paperActions"></div>
+    <dl class="algo-metrics" id="paperMetrics"></dl>
+    <h3>Session events</h3>
+    <ul class="algo-events" id="paperEvents"></ul>
+  </section>
+  <section class="algo-panel" id="positionsPane" aria-label="Open Positions" hidden>
+    <h2>Open Positions</h2>
+    <dl class="algo-metrics" id="positionMetrics"></dl>
+    <div class="algo-table" tabindex="0" id="positionsTable"></div>
+  </section>
+  <section class="algo-panel" id="journalPane" aria-label="Trade Journal" hidden>
+    <h2>Trade Journal</h2>
+    <form id="journalFilter" class="algo-form">
+      <label>Session / run<select name="run"></select></label>
+      <label>Mode<select name="mode"><option value="">All</option><option value="backtest">Backtest</option><option value="paper">Paper</option></select></label>
+      <label>Coin<select name="coin"><option value="">All</option></select></label>
+      <label>Direction<select name="direction"><option value="">Both</option><option value="1">Long</option><option value="-1">Short</option></select></label>
+      <label>Outcome<select name="outcome"><option value="">All</option><option value="profit">Profit</option><option value="loss">Loss</option></select></label>
+      <label>Exit reason<select name="reason"><option value="">All</option></select></label>
+      <label>Recovery level<input name="level" type="number" min="1" max="6"></label>
+      <label>From (IST)<input name="from" type="date"></label><label>Through (IST)<input name="to" type="date"></label>
+    </form>
+    <p id="journalCount"></p>
+    <div class="algo-actions">
+      <button type="button" id="journalCsv">Export CSV</button>
+      <button type="button" id="journalJson">Export JSON backup</button>
+      <label class="algo-import">Import archive <input id="journalImport" type="file" accept=".json,application/json"></label>
+    </div>
+    <div class="algo-table" tabindex="0" id="journalTable"></div>
+    <p>Journals are stored in this browser. Clearing site data can erase them. Export a JSON backup to keep a copy.</p>
+  </section>
+  <section class="algo-panel" id="analyticsPane" aria-label="Performance Analytics" hidden>
+    <h2>Performance Analytics</h2>
+    <label class="algo-field">Session / run <select id="analyticsRun"></select></label>
+    <dl class="algo-metrics" id="analyticsMetrics"></dl>
+    <div class="algo-plots" id="analyticsPlots"></div>
+    <h3>Monthly P&amp;L calendar (IST)</h3>
+    <label class="algo-field">Month <input id="calendarMonth" type="month"></label>
+    <div id="algoCalendar" class="algo-calendar"></div>
+  </section>
+  <section class="algo-panel" id="settingsPane" aria-label="Strategy Settings" hidden>
+    <h2>Strategy Settings</h2>
+    <form class="algo-form" id="algoSettingsForm"></form>
+    <p>New backtests use these settings. A saved paper session keeps its original settings. Stop and reset it to create a new session.</p>
+  </section>
 </main>
 <dialog id="chartSettings" aria-labelledby="chartSettingsTitle">
   <form id="chartSettingsForm">
@@ -119,5 +201,6 @@
 </dialog>
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script type="module" src="app.js"></script>
+<script type="module" src="algo/algo.mjs"></script>
 </body>
 </html>

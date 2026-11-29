@@ -24,7 +24,10 @@ PERPETUAL = "perpetual_futures"
 
 def product(symbol, asset, name, tick="0.5", kind=PERPETUAL, state="live"):
     return {"symbol": symbol, "state": state, "contract_type": kind, "underlying_asset": {"symbol": asset, "name": name},
-            "description": name + " market", "tick_size": tick, "launch_time": "2020-01-01T00:00:00Z"}
+            "description": name + " market", "tick_size": tick, "launch_time": "2020-01-01T00:00:00Z",
+            "contract_unit_currency": asset, "quoting_asset": {"symbol": "USD"}, "settling_asset": {"symbol": "USD"},
+            "notional_type": "vanilla", "contract_value": ".01", "initial_margin": "5", "position_size_limit": 100000, "max_leverage_notional": "100000",
+            "taker_commission_rate": ".0005", "product_specs": {"rate_exchange_interval": 28800}}
 
 
 class TerminalTest(unittest.TestCase):
@@ -73,7 +76,9 @@ class TerminalTest(unittest.TestCase):
     def rest(self, route):
         url = urlsplit(route.request.url)
         query = parse_qs(url.query)
-        if url.path == "/v2/history/candles":
+        if url.path == "/v2/settings":
+            self.respond(route, {"fiat_to_usd": {"asset_to_fiat_value": 85}})
+        elif url.path == "/v2/history/candles":
             res, symbol = query["resolution"][0], query["symbol"][0]
             self.requests[res, symbol] += 1
             self.history_requests.append((res, symbol, int(query["start"][0]), int(query["end"][0])))
@@ -418,3 +423,66 @@ class TerminalTest(unittest.TestCase):
         expect(dialog.get_by_label("Show price grid")).to_be_checked()
         dialog.get_by_role("button", name="Apply").click()
         expect(self.page.locator("#chartMethod")).to_contain_text("1% logarithmic")
+
+    def test_algo_backtest_worker_journal_chart_export_and_reload(self):
+        self.page.set_viewport_size({"width": 800, "height": 1000})
+        opening = self.now // 180 * 180
+        self.closes["BTCUSD", "3m", opening - 540] = 106
+        self.open_terminal()
+        self.page.get_by_role("button", name="Algo Trading", exact=True).click()
+        expect(self.page.locator("#strategyMarkets")).to_contain_text("BTCUSD")
+        expect(self.page.locator("#strategyMarkets")).to_contain_text("RARE · Unavailable")
+        self.page.get_by_role("button", name="Backtesting", exact=True).click()
+        today = self.date(self.now + 19800).date().isoformat()
+        self.page.get_by_label("First day (IST)").fill(today)
+        self.page.get_by_label("Last day (IST)").fill(today)
+        self.page.get_by_role("button", name="Run backtest").click()
+        expect(self.page.locator("#replayStatus")).to_contain_text("Backtest saved", timeout=15000)
+        self.page.locator("#algoNav").get_by_role("button", name="Trade Journal").click()
+        expect(self.page.locator("#journalCount")).to_have_text("1 matching trade")
+        with self.page.expect_download() as pending:
+            self.page.get_by_role("button", name="Export CSV").click()
+        self.assertEqual(pending.value.suggested_filename, "cryptoapp-journal.csv")
+        self.page.get_by_role("button", name="View chart").first.click()
+        expect(self.page.locator("#algoTradeDetails")).to_contain_text("EMA7 blue")
+        expect(self.page.locator("#symName")).to_have_text("BTCUSD")
+        expect(self.page.get_by_label("Chart type")).to_have_value("candlestick")
+        self.page.get_by_role("button", name="Clear trade overlay").click()
+        expect(self.page.locator("#algoTradeChart")).to_be_hidden()
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.get_by_role("button", name="Algo Trading", exact=True).click()
+        self.page.locator("#algoNav").get_by_role("button", name="Trade Journal").click()
+        expect(self.page.locator("#journalCount")).to_have_text("1 matching trade")
+        self.page.locator("#algoNav").get_by_role("button", name="Performance Analytics").click()
+        expect(self.page.locator("#analyticsMetrics")).to_contain_text("Net profit factor")
+        self.assertEqual(self.page.locator("#analyticsPlots figure").count(), 8)
+
+    def test_algo_paper_brackets_restore_and_shared_socket(self):
+        self.open_terminal()
+        self.page.get_by_role("button", name="Algo Trading", exact=True).click()
+        self.page.locator("#algoNav").get_by_role("button", name="Live Paper Trading").click()
+        self.page.get_by_role("button", name="Start paper trading").click()
+        expect(self.page.locator("#paperStatus")).to_contain_text("Connected · Monitoring closed")
+        boundary = (self.now // 180 + 1) * 180
+        self.closes["BTCUSD", "3m", boundary - 180] = 106
+        advance = boundary - self.now + 6
+        self.now += advance
+        self.page.clock.run_for(advance * 1000)
+        self.emit({"type": "trades", "p": "103.5", "t": self.now * 1_000_000})
+        self.page.locator("#algoNav").get_by_role("button", name="Open Positions").click()
+        expect(self.page.locator("#positionsTable")).to_contain_text("BTCUSD", timeout=12000)
+        self.assertEqual(len(self.sockets), 1)
+        self.assertEqual(self.subscribed("BTCUSD", "trades"), 1)
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.get_by_role("button", name="Algo Trading", exact=True).click()
+        self.page.locator("#algoNav").get_by_role("button", name="Open Positions").click()
+        expect(self.page.locator("#positionsTable")).to_contain_text("BTCUSD")
+        self.page.locator("#algoNav").get_by_role("button", name="Live Paper Trading").click()
+        self.page.get_by_role("button", name="Start paper trading").click()
+        expect(self.page.locator("#paperStatus")).to_contain_text("Connected · Monitoring closed")
+        self.page.get_by_role("button", name="Pause new entries").click()
+        self.now += 1
+        self.emit({"type": "trades", "p": "98.5", "t": self.now * 1_000_000})
+        self.page.locator("#algoNav").get_by_role("button", name="Trade Journal").click()
+        expect(self.page.locator("#journalTable")).to_contain_text("Stop-loss hit", timeout=8000)
+        expect(self.page.locator("#journalCount")).to_have_text("1 matching trade")

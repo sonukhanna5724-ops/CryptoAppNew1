@@ -8,6 +8,7 @@ python3 -m http.server 8060 --bind 127.0.0.1 --directory web
 
 Open [http://127.0.0.1:8060](http://127.0.0.1:8060) on the computer running the command. Choose a market, one of 15 timeframes and a chart type. **Chart settings** appears for Renko and Point & Figure. The terminal remembers your choices in the browser.
 
+- [Algo Trading, paper operation, journal and backtest methodology](web/ALGO_TRADING.md)
 - [Market selection, intervals and feed recovery](web/README.md)
 - [Chart construction, settings, compatibility and Cloud previews](web/ADVANCED_CHARTING.md)
 
