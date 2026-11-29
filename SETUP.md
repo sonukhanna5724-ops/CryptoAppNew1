@@ -7,11 +7,11 @@ Install Git and Python 3. Run these commands from a terminal.
 ```sh
 git clone https://github.com/sonukhanna5724-ops/CryptoAppNew1.git
 cd CryptoAppNew1
-git switch independent-trading-terminal
+git switch feature/multi-market-timeframes
 python3 -m http.server 8060 --bind 127.0.0.1 --directory web
 ```
 
-On Windows, use `py -3` in place of `python3`. Open [http://127.0.0.1:8060](http://127.0.0.1:8060). The browser needs HTTPS access to `api.india.delta.exchange` and secure WebSocket access to `socket.india.delta.exchange`. Exchange access uses public market-data endpoints.
+On Windows, use `py -3` in place of `python3`. Open [http://127.0.0.1:8060](http://127.0.0.1:8060). The browser needs HTTPS access to `api.india.delta.exchange` and secure WebSocket access to `public-socket.india.delta.exchange`. Exchange access uses public market-data endpoints.
 
 For a preview in Codex Cloud, start the same server on the environment's preview port and bind it to all interfaces. For port 8060, run the following command and open `http://127.0.0.1:8060` in the Cloud browser.
 
@@ -40,9 +40,10 @@ uv run --with websocket-client .agents/skills/delta-exchange-data/scripts/stream
 
 ## Regression tests
 
-With the terminal running on port 8060, the following commands install test dependencies and exercise the browser against deterministic exchange responses. Set `CRYPTOAPP_TEST_URL` to test a different address. Where Chromium is already installed, set `CRYPTOAPP_CHROMIUM` to its executable path and skip the browser download.
+Use Node.js 20 or newer for the market-data tests. With the terminal running on port 8060, the browser tests exercise the same chart code against deterministic exchange responses. Set `CRYPTOAPP_TEST_URL` to test a different address. Where Chromium is already installed, set `CRYPTOAPP_CHROMIUM` to its executable path and skip the browser download.
 
 ```sh
+node --test tests/test_market_data.mjs
 uv run --with playwright playwright install chromium
 uv run --with playwright -m unittest discover -s tests -v
 ```

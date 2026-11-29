@@ -1,17 +1,30 @@
-"""Browser regression tests using the real chart bundle and simulated public Delta feeds."""
+"""Browser regressions using TradingView and deterministic Delta API responses."""
 import json
 import os
 import re
-import time
 import unittest
 from collections import Counter
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 BASE_URL = os.environ.get("CRYPTOAPP_TEST_URL", "http://127.0.0.1:8060")
-STEP = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
-WINDOW = {"1m": (2, 120), "5m": (6, 72), "15m": (18, 72), "1h": (72, 72)}
+DAY = 86_400
+SEC = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600,
+       "2h": 7200, "4h": 14400, "6h": 21600, "1d": DAY, "1w": 7 * DAY}
+FRAMES = {
+    "1m": ("1m", 120), "3m": ("3m", 100), "5m": ("5m", 72), "15m": ("15m", 72),
+    "30m": ("30m", 96), "1h": ("1h", 72), "2h": ("2h", 96), "4h": ("4h", 96),
+    "6h": ("6h", 96), "8h": ("4h", 90), "12h": ("6h", 90), "1D": ("1d", 100),
+    "3D": ("1d", 90), "1W": ("1w", 104), "1M": ("1d", 24),
+}
+PERPETUAL = "perpetual_futures"
+
+
+def product(symbol, asset, name, tick="0.5", kind=PERPETUAL, state="live"):
+    return {"symbol": symbol, "state": state, "contract_type": kind, "underlying_asset": {"symbol": asset, "name": name},
+            "description": name + " market", "tick_size": tick, "launch_time": "2020-01-01T00:00:00Z"}
 
 
 class TerminalTest(unittest.TestCase):
@@ -26,158 +39,273 @@ class TerminalTest(unittest.TestCase):
         self.context = self.browser.new_context(viewport={"width": 1280, "height": 900})
         self.addCleanup(self.context.close)
         self.page = self.context.new_page()
-        self.start = int(time.time()) // 3600 * 3600
+        self.now = int(datetime(2026, 11, 29, 7, 59, 40, tzinfo=timezone.utc).timestamp())
+        self.page.clock.install(time=self.date(self.now))
         self.requests = Counter()
+        self.history_requests = []
         self.sockets = []
         self.commands = []
         self.hold = set()
         self.held = {}
         self.errors = []
+        self.empty = set()
         self.page.on("pageerror", lambda error: self.errors.append(error))
         self.page.route("https://fonts.googleapis.com/**", lambda route: route.abort())
         self.page.route("https://api.india.delta.exchange/v2/**", self.rest)
-        self.page.route_web_socket("wss://socket.india.delta.exchange/", self.socket)
+        self.page.route_web_socket("wss://public-socket.india.delta.exchange/", self.websocket)
 
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
+    @staticmethod
+    def date(seconds):
+        return datetime.fromtimestamp(seconds, timezone.utc)
+
+    def set_time(self, now):
+        self.now = now
+        self.page.clock.set_system_time(self.date(now))
+
+    def ticker(self, symbol):
+        return {"symbol": symbol, "open": 90, "close": 100, "volume": 12345, "turnover_usd": 500000,
+                "timestamp": self.now * 1_000_000, "funding_rate": "0.0123", "contract_type": PERPETUAL}
+
     def rest(self, route):
         url = urlsplit(route.request.url)
+        query = parse_qs(url.query)
         if url.path == "/v2/history/candles":
-            query = parse_qs(url.query)
             res, symbol = query["resolution"][0], query["symbol"][0]
             self.requests[res, symbol] += 1
-            if res in self.hold:
-                self.hold.remove(res)
-                self.held[res] = route
+            self.history_requests.append((res, symbol, int(query["start"][0]), int(query["end"][0])))
+            if (res, symbol) in self.hold:
+                self.hold.remove((res, symbol))
+                self.held[res, symbol] = route
             else:
-                self.history(route, res)
+                self.history(route)
+        elif url.path == "/v2/products":
+            cursor = query.get("after", [None])[0]
+            self.requests["products", cursor] += 1
+            self.assertEqual(query["states"], ["live"])
+            if cursor:
+                products = [product("SOLUSD", "SOL", "Solana", "0.001"), product("BTC_INR", "BTC", "Bitcoin", kind="spot")]
+                self.respond(route, products, after=None)
+            else:
+                products = [product("BTCUSD", "BTC", "Bitcoin"), product("ETHUSD", "ETH", "Ethereum", "0.01"),
+                            product("EXPIRED", "ETH", "Expired", kind="call_options", state="expired")]
+                self.respond(route, products, after="market+page")
+        elif url.path == "/v2/tickers":
+            self.requests["tickers", "bulk"] += 1
+            self.respond(route, [self.ticker(s) for s in ("BTCUSD", "ETHUSD", "SOLUSD", "BTC_INR")])
         else:
             symbol = url.path.rsplit("/", 1)[1]
             self.requests["ticker", symbol] += 1
-            self.respond(route, {"symbol": symbol, "open": 90, "close": 100, "funding_rate": "0.0123"})
+            self.respond(route, self.ticker(symbol) if symbol not in self.empty else None)
 
-    def history(self, route, res, missing=0):
-        step = STEP[res]
-        count = WINDOW[res][1] - missing
-        rows = [
-            {"time": self.start - i * step, "open": 100, "high": 105, "low": 99, "close": 101, "volume": 42}
-            for i in range(count)
-        ]
-        self.respond(route, rows)
+    def history(self, route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        res, sym = query["resolution"][0], query["symbol"][0]
+        from_ts, to_ts = int(query["start"][0]), int(query["end"][0])
+        step = SEC[res]
+        offset = 4 * DAY if res == "1w" else 0
+        final = ((to_ts - offset) // step) * step + offset
+        rows = [{"time": t, "open": 100, "high": 105, "low": 99, "close": 101, "volume": 42}
+                for t in range(final, from_ts - 1, -step)]
+        self.respond(route, [] if sym in self.empty else rows)
 
     @staticmethod
-    def respond(route, data):
-        route.fulfill(json={"success": True, "result": data}, headers={"Access-Control-Allow-Origin": "*"})
+    def respond(route, data, **meta):
+        route.fulfill(json={"success": True, "result": data, "meta": meta}, headers={"Access-Control-Allow-Origin": "*"})
 
-    def socket(self, socket):
+    def websocket(self, socket):
         self.sockets.append(socket)
         socket.on_message(lambda msg: self.commands.append(json.loads(msg)))
 
-    def emit(self, data):
-        self.sockets[-1].send(json.dumps({"symbol": "BTCUSD", **data}))
+    def emit(self, data, symbol="BTCUSD"):
+        self.sockets[-1].send(json.dumps({"sy": symbol, **data}))
 
-    def candle(self, res, close, offset=0, volume=75, revision=1):
-        t = self.start + offset
+    def candle(self, res, close, volume=75, revision=1, symbol="BTCUSD"):
+        step = SEC[res]
+        opening = self.now // step * step
         self.emit({
-            "type": "candlestick_" + res, "candle_start_time": t * 1_000_000,
-            "last_updated": t * 1_000_000 + revision, "open": 100, "high": max(105, close),
-            "low": 99, "close": close, "volume": volume,
-        })
+            "type": "candlestick_" + res, "res": res, "cst": opening * 1_000_000,
+            "ts": self.now * 1_000_000 + revision, "o": 100, "h": max(105, close),
+            "l": 98, "c": close, "v": volume,
+        }, symbol)
 
-    def open_terminal(self, query=""):
+    def open_terminal(self, query="", timeframe="5m"):
         self.page.goto(BASE_URL + "/" + query, wait_until="domcontentloaded")
-        self.expect_history("5m")
+        self.expect_history(timeframe)
         expect(self.page.locator("#tv-attr-logo")).to_be_visible()
 
-    def expect_history(self, res):
-        hours, count = WINDOW[res]
-        expect(self.page.locator("#foot")).to_have_text(f"Last {hours}h of {res} candles ({count}) · IST")
+    def expect_history(self, label, count=None):
+        if count is None:
+            count = FRAMES[label][1]
+        expect(self.page.locator("#foot")).to_contain_text(f"{count:,} {label} candles · IST")
 
-    def choose(self, res):
-        self.page.get_by_role("button", name=res, exact=True).click()
+    def choose(self, label):
+        button = self.page.get_by_role("button", name=label, exact=True)
+        button.click()
+        expect(button).to_have_attribute("aria-pressed", "true")
 
-    def test_timeframes_and_mobile_symbol_override(self):
+    def subscribed(self, symbol, channel, action="subscribe"):
+        return sum(
+            entry["name"] == channel and entry["symbols"] == [symbol]
+            for cmd in self.commands if cmd["type"] == action for entry in cmd["payload"]["channels"]
+        )
+
+    def test_mobile_catalog_search_switch_and_persistence(self):
         self.page.set_viewport_size({"width": 390, "height": 844})
-        self.open_terminal("?symbol=ETHUSD")
+        self.open_terminal("?symbol=ethusd")
         expect(self.page.locator("#symName")).to_have_text("ETHUSD")
         expect(self.page.locator("#fundingRate")).to_have_text("0.0123%")
-        expect(self.page.locator("#lgC")).to_have_text("101.0")
-        self.assertLessEqual(self.page.locator("body").evaluate("(el) => el.scrollWidth"), 390)
+        self.page.get_by_role("button", name="Select market").click()
+        search = self.page.get_by_role("searchbox", name="Search markets")
+        search.fill("solana")
+        row = self.page.locator('[data-symbol="SOLUSD"]')
+        expect(row).to_contain_text("Solana perpetual")
+        expect(row).to_contain_text("100.000")
+        expect(row).to_contain_text("+11.11%")
+        expect(row).to_contain_text("12.35K")
+        self.assertLessEqual(self.page.locator("body").evaluate("el => el.scrollWidth"), 390)
+        self.assertEqual(self.requests["products", None], 1)
+        self.assertEqual(self.requests["products", "market+page"], 1)
+        search.press("Enter")
+        expect(self.page.locator("#symName")).to_have_text("SOLUSD")
+        self.expect_history("5m")
+        self.choose("3m")
+        self.expect_history("3m")
+        self.assertGreater(self.subscribed("ETHUSD", "ticker", "unsubscribe"), 0)
+        self.assertGreater(self.subscribed("SOLUSD", "ticker"), 0)
+        self.page.goto(BASE_URL + "/", wait_until="domcontentloaded")
+        self.expect_history("3m")
+        expect(self.page.locator("#symName")).to_have_text("SOLUSD")
         manifest = self.page.request.get(BASE_URL + "/manifest.webmanifest").json()
         self.assertEqual(manifest["display"], "standalone")
         self.assertTrue(self.page.request.get(BASE_URL + "/" + manifest["icons"][0]["src"]).ok)
 
-        for res in ("1m", "15m", "1h", "5m", "1h"):
-            self.choose(res)
-            self.expect_history(res)
-            expect(self.page.get_by_role("button", name=res, exact=True)).to_have_attribute("aria-pressed", "true")
-            self.assertGreater(self.requests[res, "ETHUSD"], 0)
-
-        self.page.reload(wait_until="domcontentloaded")
-        self.expect_history("1h")
-        self.assertTrue(any(
-            channel["name"] == "candlestick_1h" and channel["symbols"] == ["ETHUSD"]
-            for cmd in self.commands if cmd["type"] == "subscribe"
-            for channel in cmd["payload"]["channels"]
-        ))
-
-    def test_live_price_ticker_and_rolling_candle(self):
+    def test_all_timeframes_route_to_supported_sources_and_cache(self):
         self.open_terminal()
-        expect(self.page.locator("#price")).to_have_text("100.0")
-        self.assertTrue(any(cmd["type"] == "enable_heartbeat" for cmd in self.commands))
-        self.emit({"type": "all_trades_snapshot", "trades": [{"price": "110.5", "timestamp": 200}]})
-        expect(self.page.locator("#price")).to_have_text("110.5")
-        self.emit({"type": "all_trades", "price": "111.5", "timestamp": 201})
-        self.emit({"type": "all_trades", "price": "50", "timestamp": 199})
-        self.emit({"type": "v2/ticker", "open": 100, "close": 110, "funding_rate": -0.04567})
-        self.candle("5m", 113, volume=1200)
+        self.assertEqual(self.page.locator("#tf button").count(), len(FRAMES))
+        for label, (source, _) in FRAMES.items():
+            self.choose(label)
+            self.expect_history(label)
+            self.assertGreater(self.requests[source, "BTCUSD"], 0)
+        self.assertTrue(all(res in SEC for res, _, _, _ in self.history_requests))
+        self.choose("4h")
+        self.expect_history("4h")
+        subscriptions = self.subscribed("BTCUSD", "candlestick_4h")
+        requests = self.requests["4h", "BTCUSD"]
+        self.choose("8h")
+        self.expect_history("8h")
+        self.choose("4h")
+        self.expect_history("4h")
+        self.assertEqual(self.subscribed("BTCUSD", "candlestick_4h"), subscriptions)
+        self.assertEqual(self.requests["4h", "BTCUSD"], requests)
+        self.assertEqual(self.subscribed("BTCUSD", "ticker"), 1)
+
+    def test_live_aggregated_ohlcv_rollover_and_price_freshness(self):
+        self.open_terminal()
+        self.choose("8h")
+        self.expect_history("8h")
+        self.candle("4h", 114, volume=80, revision=2)
+        self.candle("4h", 75, volume=1, revision=1)
+        ts = self.now * 1_000_000
+        self.emit({"type": "trades", "p": "109.5", "t": ts + 5})
+        self.emit({"type": "trades", "p": "50", "t": ts + 4})
+        self.emit({"type": "ticker", "ts": ts + 6, "d": [{"s": "BTCUSD", "ohlc": [100, 120, 90, 110]}]})
+        self.emit({"type": "funding_rate", "ts": ts + 7, "fr": -0.04567})
         expect(self.page.locator("#connText")).to_have_text("Live")
-        expect(self.page.locator("#price")).to_have_text("111.5")
+        expect(self.page.locator("#price")).to_have_text("109.5")
+        expect(self.page.locator("#priceSource")).to_contain_text("Live trade")
         expect(self.page.locator("#chgPct")).to_have_text("(+10.00%)")
         expect(self.page.locator("#fundingRate")).to_have_text("-0.0457%")
-        expect(self.page.locator("#lgC")).to_have_text("113.0")
-        expect(self.page.locator("#lgV")).to_have_text("1.2K")
-
-        self.candle("5m", 114, offset=300, volume=25)
-        self.candle("5m", 75, offset=300, revision=0)
         expect(self.page.locator("#lgC")).to_have_text("114.0")
-        expect(self.page.locator("#lgV")).to_have_text("25")
-        self.expect_history("5m")
+        expect(self.page.locator("#lgV")).to_have_text("122")
+        self.set_time(self.now + 25)
+        self.candle("4h", 112, volume=20)
+        expect(self.page.locator("#lgC")).to_have_text("112.0")
+        expect(self.page.locator("#lgV")).to_have_text("20")
+        self.expect_history("8h", 91)
+        self.sockets[-1].close()
+        expect(self.page.locator("#priceSource")).to_contain_text("Last trade")
 
-    def test_timeframe_switch_and_history_overlap(self):
+    def test_switch_cancels_old_history_and_keeps_new_live_updates(self):
         self.open_terminal()
-        self.hold.add("1m")
-        self.choose("1m")
+        self.hold.add(("1m", "BTCUSD"))
+        with self.page.expect_request(lambda req: "resolution=1m" in req.url):
+            self.choose("1m")
         self.choose("15m")
         self.expect_history("15m")
-        self.assertIn("1m", self.held)
-        self.history(self.held.pop("1m"), "1m")
+        self.history(self.held.pop(("1m", "BTCUSD")))
         self.candle("1m", 501)
         expect(self.page.locator("#lgC")).to_have_text("101.0")
 
-        self.hold.add("15m")
-        # Wait for the browser to send the resync request before publishing a fresh candle.
-        with self.page.expect_response(lambda response: "/v2/tickers/" in response.url):
+        self.set_time(self.now + 21)
+        self.hold.add(("15m", "BTCUSD"))
+        with self.page.expect_request(lambda req: "resolution=15m" in req.url):
             self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        self.assertIn("15m", self.held)
-        self.candle("15m", 120)
+        self.candle("15m", 120, volume=500)
         expect(self.page.locator("#lgC")).to_have_text("120.0")
-        self.history(self.held.pop("15m"), "15m", missing=1)
-        expect(self.page.locator("#foot")).to_have_text("Last 18h of 15m candles (71) · IST")
+        with self.page.expect_response(lambda response: "resolution=15m" in response.url):
+            self.history(self.held.pop(("15m", "BTCUSD")))
         expect(self.page.locator("#lgC")).to_have_text("120.0")
 
-    def test_reconnect_resubscribes_and_resyncs(self):
+    def test_backward_scroll_and_reconnect_repair_history(self):
         self.open_terminal()
-        self.emit({"type": "all_trades", "price": "104", "timestamp": 300})
-        expect(self.page.locator("#connText")).to_have_text("Live")
-        self.sockets[-1].close()
-        expect(self.page.locator("#connText")).to_have_text(re.compile("Reconnecting"))
-        expect(self.page.locator("#connText")).to_have_text("Waiting for live data…")
+        chart = self.page.locator("#chart").bounding_box()
+        center_y = chart["y"] + chart["height"] / 2
+        self.page.mouse.move(chart["x"] + chart["width"] * 0.25, center_y)
+        with self.page.expect_response(lambda response: "resolution=5m" in response.url, timeout=5000):
+            self.page.mouse.down()
+            self.page.mouse.move(chart["x"] + chart["width"] * 0.7, center_y, steps=10)
+            self.page.mouse.up()
+        self.expect_history("5m", 144)
+        _, _, first_start, _ = self.history_requests[0]
+        _, _, _, backfill_end = self.history_requests[1]
+        self.assertEqual(first_start, backfill_end + 1)
+
+        self.set_time(self.now + 940)
+        with self.page.expect_response(lambda response: "resolution=5m" in response.url):
+            self.sockets[-1].close()
+        self.expect_history("5m", 148)
         self.assertEqual(len(self.sockets), 2)
-        with self.page.expect_response(lambda response: "/v2/history/candles" in response.url):
-            self.emit({"type": "all_trades", "price": "105", "timestamp": 301})
+        self.assertEqual(self.subscribed("BTCUSD", "candlestick_5m"), 2)
+        self.emit({"type": "trades", "p": "107.5", "t": self.now * 1_000_000})
         expect(self.page.locator("#connText")).to_have_text("Live")
-        expect(self.page.locator("#price")).to_have_text("105.0")
-        self.expect_history("5m")
-        self.assertEqual(self.requests["5m", "BTCUSD"], 2)
+        expect(self.page.locator("#price")).to_have_text("107.5")
+
+    def test_empty_market_preserves_selection_and_does_not_claim_live(self):
+        self.empty.add("EMPTY")
+        self.page.goto(BASE_URL + "/?symbol=EMPTY", wait_until="domcontentloaded")
+        expect(self.page.locator("#foot")).to_contain_text("No candles in the loaded range.")
+        expect(self.page.locator("#symName")).to_have_text("EMPTY")
+        expect(self.page.locator("#price")).to_have_text("—")
+        expect(self.page.locator("#connText")).not_to_have_text("Live")
+        expect(self.page.get_by_role("button", name="Load earlier candles")).to_be_enabled()
+
+    def test_live_candle_gap_recovers_without_a_socket_reconnect(self):
+        self.open_terminal()
+        self.set_time(self.now + 640)
+        with self.page.expect_response(lambda response: "resolution=5m" in response.url):
+            self.candle("5m", 112, volume=300)
+        self.expect_history("5m", 75)
+        expect(self.page.locator("#lgC")).to_have_text("112.0")
+        expect(self.page.locator("#lgV")).to_have_text("300")
+        self.assertEqual(len(self.sockets), 1)
+
+    def test_catalog_refreshes_and_heartbeat_does_not_keep_prices_live(self):
+        self.page.set_viewport_size({"width": 800, "height": 1024})
+        self.open_terminal()
+        self.assertLessEqual(self.page.locator("body").evaluate("el => el.scrollWidth"), 800)
+        market = self.page.get_by_role("button", name="Select market")
+        market.click()
+        expect(self.page.locator("#marketStatus")).to_contain_text("4 markets")
+        market.click()
+        self.emit({"type": "trades", "p": "109.5", "t": self.now * 1_000_000})
+        expect(self.page.locator("#connText")).to_have_text("Live")
+        self.set_time(self.now + 330)
+        self.emit({"type": "heartbeat", "ts_publish": self.now * 1_000_000})
+        with self.page.expect_response(lambda response: "/v2/products" in response.url and "&after=" not in response.url):
+            self.page.clock.fast_forward(45_000)
+        expect(self.page.locator("#priceSource")).to_contain_text(re.compile("Last trade|REST snapshot"))
+        expect(self.page.locator("#connText")).not_to_have_text("Live")
+        self.assertGreaterEqual(self.requests["products", None], 2)

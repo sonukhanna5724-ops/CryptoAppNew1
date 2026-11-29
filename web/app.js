@@ -1,323 +1,525 @@
-// CryptoAppNew1 live chart: TradingView Lightweight Charts + Delta Exchange India public market data.
-// History comes from REST /v2/history/candles. The forming candle streams over WebSocket `candlestick_<res>`,
-// and the price panel over `all_trades` and `v2/ticker`. When a new candle opens, the oldest drops off,
-// so the window length stays fixed.
-(() => {
-  const REST = "https://api.india.delta.exchange";
-  const WSS = "wss://socket.india.delta.exchange";
-  const SYMBOL = new URLSearchParams(location.search).get("symbol") || "BTCUSD";
-  const IST = 5.5 * 3600;                                   // chart shows IST: shift UTC seconds by +5:30
-  const WINDOW = { "1m": 2, "5m": 6, "15m": 18, "1h": 72 }; // hours of history per timeframe
-  const SEC = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600 };
-  const RESYNC_MS = 60_000;
-  const HEARTBEAT_TIMEOUT_MS = 35_000;
-  const REQUEST_TIMEOUT_MS = 10_000;
+import { bucket, CandleBook, change, FRAMES, getCandles, getTickers, number, priceFormat,
+  rateLimitRemaining, readCandle, shiftBucket, SOCKET, sourceStep } from "./market-data.mjs";
+import { createMarketPicker } from "./market-picker.mjs";
 
-  const $ = (id) => document.getElementById(id);
-  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-  const fmt = (v, d = 1) => (v == null || isNaN(v)) ? "—" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-  $("symName").textContent = SYMBOL;
+const IST = 19_800;
+const RESYNC_MS = 60_000;
+const FEED_TIMEOUT_MS = 35_000;
+const MARKET_STALE_MS = 45_000;
+const MIN_RECONNECT_MS = 2500;
+const CACHE_TTL_MS = 20_000;
+const MAX_CACHED_VIEWS = 8;
+const $ = (id) => document.getElementById(id);
+const css = (property) => getComputedStyle(document.documentElement).getPropertyValue(property).trim();
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
+const timeLabel = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour12: false, timeStyle: "medium" });
 
-  let res = localStorageGet("tf") || "5m";
-  let bars = [], vols = [], skewMs = 0, lastPrice = null, lastTradeTime = 0, lastTickerTime = 0;
-  let ws, socketLive = false, lastMessageAt = 0, retry = 1000, drawTimer = 0;
-  let historyRequest, historyReady = false, candleRevision = 0;
-  const liveCandles = new Map(), pendingCandles = new Map();
+function loadSetting(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function saveSetting(key, value) { try { localStorage.setItem(key, value); } catch { /* storage unavailable */ } }
 
-  // Chart setup
-  const chart = LightweightCharts.createChart($("chart"), {
-    autoSize: true,
-    layout: { background: { type: "solid", color: "transparent" }, textColor: css("--muted"), fontFamily: "Inter, system-ui, sans-serif", fontSize: 11, attributionLogo: true },
-    grid: { vertLines: { color: css("--grid") }, horzLines: { color: css("--grid") } },
-    rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.24 } },
-    timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 4, barSpacing: 9 },
-    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-    handleScroll: { vertTouchDrag: false },
-  });
-  const candles = chart.addCandlestickSeries({
-    upColor: css("--up"), downColor: css("--dn"), borderVisible: false,
-    wickUpColor: css("--up"), wickDownColor: css("--dn"),
-    priceFormat: { type: "price", precision: 1, minMove: 0.5 },
-  });
-  const volume = chart.addHistogramSeries({ priceScaleId: "", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
-  volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+const url = new URL(location.href);
+const initialSymbol = url.searchParams.get("symbol")?.trim().toUpperCase() || loadSetting("symbol") || "BTCUSD";
+const savedFrame = loadSetting("tf");
+let view, products = new Map(), displayed = [], precision = 1, userMoved = false, hovering = false;
+let quote, socket, retry = MIN_RECONNECT_MS, lastMessage = 0, lastMarketMessage = 0, skewMs = 0, hasConnected = false;
+let backfillTimer, pendingSubscriptions = new Map();
+const cache = new Map();
 
-  function applyTheme() {
-    const up = css("--up"), dn = css("--dn");
-    chart.applyOptions({ layout: { textColor: css("--muted") }, grid: { vertLines: { color: css("--grid") }, horzLines: { color: css("--grid") } } });
-    candles.applyOptions({ upColor: up, downColor: dn, wickUpColor: up, wickDownColor: dn });
-    volume.setData(vols.map(withVolColor));
+const chart = LightweightCharts.createChart($("chart"), {
+  autoSize: true,
+  layout: { background: { type: "solid", color: "transparent" }, textColor: css("--muted"),
+    fontFamily: "Inter, system-ui, sans-serif", fontSize: 11, attributionLogo: true },
+  grid: { vertLines: { color: css("--grid") }, horzLines: { color: css("--grid") } },
+  rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.24 } },
+  timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 4, barSpacing: 9 },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  handleScroll: { vertTouchDrag: false },
+});
+const series = chart.addCandlestickSeries({
+  upColor: css("--up"), downColor: css("--dn"), borderVisible: false,
+  wickUpColor: css("--up"), wickDownColor: css("--dn"), priceFormat: priceFormat("0.5"),
+});
+const volume = chart.addHistogramSeries({
+  priceScaleId: "", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false,
+});
+volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+
+const scale = chart.timeScale();
+let upColor = css("--up"), downColor = css("--dn");
+const withIST = (candle) => ({ ...candle, time: candle.time + IST });
+const volumePoint = (candle) => candle.volume === null ? { time: candle.time + IST } :
+  { time: candle.time + IST, value: candle.volume, color: (candle.close >= candle.open ? upColor : downColor) + "55" };
+const latest = () => displayed.at(-1);
+const exchangeMs = () => Date.now() - skewMs;
+const exchangeNow = () => Math.floor(exchangeMs() / 1000);
+
+const makePriceFormatter = () => new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: precision, maximumFractionDigits: precision,
+});
+let priceFormatter = makePriceFormatter();
+const fmt = (value) => Number.isFinite(value) ? priceFormatter.format(value) : "—";
+
+function fitRecent() {
+  if (!displayed.length) return;
+  const count = view.frame.count;
+  if (displayed.length <= count) scale.fitContent();
+  else scale.setVisibleLogicalRange({ from: displayed.length - count - 1, to: displayed.length + 3 });
+}
+
+for (const event of ["wheel", "pointerdown", "touchstart"]) {
+  $("chart").addEventListener(event, () => { userMoved = true; }, { passive: true });
+}
+$("chart").addEventListener("dblclick", () => { userMoved = false; fitRecent(); });
+new ResizeObserver(() => { if (!userMoved) requestAnimationFrame(fitRecent); }).observe($("chart"));
+
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+  upColor = css("--up"); downColor = css("--dn");
+  chart.applyOptions({ layout: { textColor: css("--muted") },
+    grid: { vertLines: { color: css("--grid") }, horzLines: { color: css("--grid") } } });
+  series.applyOptions({ upColor, downColor, wickUpColor: upColor, wickDownColor: downColor });
+  volume.setData(displayed.map(volumePoint));
+});
+
+function showLegend(candle, size) {
+  const up = candle ? (candle.close >= candle.open ? "up" : "dn") : "";
+  $("lgTime").textContent = candle ? new Date(candle.time * 1000).toISOString().slice(0, 16).replace("T", " ") : "";
+  for (const [id, value] of [["lgO", candle?.open], ["lgH", candle?.high], ["lgL", candle?.low], ["lgC", candle?.close]]) {
+    $(id).textContent = fmt(value);
+    $(id).className = up;
   }
-  matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
+  $("lgV").textContent = Number.isFinite(size) ? compact.format(size) : "—";
+}
 
-  // Keep the candles filling the chart width. Lightweight Charts keeps bar spacing on resize, which would
-  // leave empty space when the window grows, so refit on every size change until the user pans or zooms
-  // themselves. A double-click (or a timeframe switch) returns to the auto-fit view.
-  let userMoved = false;
-  const fit = () => chart.timeScale().fitContent();
-  ["wheel", "pointerdown", "touchstart"].forEach((ev) => $("chart").addEventListener(ev, () => { userMoved = true; }, { passive: true }));
-  $("chart").addEventListener("dblclick", () => { userMoved = false; fit(); });
-  new ResizeObserver(() => { if (!userMoved) requestAnimationFrame(fit); }).observe($("chart"));
+function showLatestLegend() {
+  if (!hovering) showLegend(latest() && withIST(latest()), latest()?.volume);
+}
 
-  const withVolColor = (v) => ({ time: v.time, value: v.value, color: (v.up ? css("--up") : css("--dn")) + "55" });
-  const number = (value) => value == null || value === "" ? NaN : Number(value);
-  function readCandle(k, seconds) {
-    const time = seconds + IST;
-    const [open, high, low, close] = [k.open, k.high, k.low, k.close].map(number);
-    if (!Number.isInteger(seconds) || seconds <= 0 || ![open, high, low, close].every(Number.isFinite)) return null;
-    const value = number(k.volume);
-    return { bar: { time, open, high, low, close },
-             vol: { time, value: Number.isFinite(value) ? value : 0, up: close >= open } };
-  }
+chart.subscribeCrosshairMove((point) => {
+  const candle = point.time && point.seriesData.get(series);
+  hovering = !!candle;
+  if (candle) showLegend(candle, point.seriesData.get(volume)?.value);
+  else showLatestLegend();
+});
 
-  function pruneWindow() {
-    const earliest = bars[bars.length - 1].time - (WINDOW[res] * 3600 - SEC[res]);
-    while (bars.length && bars[0].time < earliest) { bars.shift(); vols.shift(); }
-    for (const time of liveCandles.keys()) {
-      if (time < earliest) liveCandles.delete(time);
+const same = (a, b) => a && b && a.time === b.time && a.open === b.open &&
+  a.high === b.high && a.low === b.low && a.close === b.close && a.volume === b.volume;
+
+function updateSeries(candle) {
+  series.update(withIST(candle));
+  volume.update(volumePoint(candle));
+}
+
+function paintSnapshot(ctx) {
+  const incoming = ctx.book.all();
+  const previous = displayed;
+  displayed = incoming;
+  if (previous.length && incoming.length >= previous.length &&
+      previous.at(-1).time === incoming[previous.length - 1].time &&
+      previous.slice(0, -1).every((bar, i) => same(bar, incoming[i]))) {
+    for (let i = previous.length - 1; i < incoming.length; i++) {
+      if (!same(previous[i], incoming[i])) updateSeries(incoming[i]);
     }
+  } else if (incoming.length || previous.length) {
+    const range = userMoved && scale.getVisibleLogicalRange();
+    const shift = previous.length && incoming.findIndex((bar) => bar.time === previous[0].time);
+    series.setData(incoming.map(withIST));
+    volume.setData(incoming.map(volumePoint));
+    if (range && shift >= 0) scale.setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
+    else if (!userMoved) fitRecent();
   }
+  if (!products.has(ctx.symbol)) setPrecision();
+  showLatestLegend();
+  updateHistoryStatus(ctx);
+}
 
-  function renderHistory() {
-    candles.setData(bars);
-    volume.setData(vols.map(withVolColor));
-    if (!userMoved) fit();
+function paintLive(ctx) {
+  ctx.paintTimer = null;
+  if (ctx !== view) return;
+  const times = [...ctx.pending].sort((a, b) => a - b);
+  ctx.pending.clear();
+  if (times.some((time) => time < latest()?.time)) return paintSnapshot(ctx);
+  for (const time of times) {
+    const candle = ctx.book.at(time);
+    if (!candle || same(latest(), candle)) continue;
+    if (latest()?.time === time) displayed[displayed.length - 1] = candle;
+    else displayed.push(candle);
+    updateSeries(candle);
   }
+  showLatestLegend();
+  updateHistoryStatus(ctx);
+}
 
-  function updateFooter() {
-    if (historyReady) {
-      $("foot").textContent = `Last ${WINDOW[res]}h of ${res} candles (${bars.length}) · IST`;
+function updateHistoryStatus(ctx) {
+  const status = ctx.recentError || ctx.olderError || (rateLimitRemaining() ? "Delta rate limit cooldown" : "") ||
+    (ctx.older ? "Loading earlier candles…" : !displayed.length && ctx.recent ? "Loading candles…" :
+      ctx.gap ? "Recovering missing candles…" : !displayed.length ? "No candles in the loaded range." : "");
+  const description = displayed.length ?
+    `${displayed.length.toLocaleString("en-US")} ${ctx.label} candles · IST${ctx.frame.aggregate ? " · From " + ctx.frame.source + " candles" : ""}` :
+    `${ctx.symbol} · ${ctx.label}`;
+  const summary = status ? `${status} · ${description}` : description;
+  if ($("foot").textContent !== summary) $("foot").textContent = summary;
+  $("older").hidden = ctx.book.coveredFrom === null;
+  $("older").disabled = !!ctx.older || !!ctx.endOfHistory;
+  $("older").textContent = ctx.endOfHistory ? "Start of market history" : "Load earlier candles";
+}
+
+async function loadHistory(ctx, older = false) {
+  const type = older ? "older" : "recent";
+  if (ctx !== view || ctx[type] || (older && (ctx.book.coveredFrom === null || ctx.endOfHistory))) return;
+  if (rateLimitRemaining()) return updateHistoryStatus(ctx);
+  const { book, frame } = ctx;
+  const now = exchangeNow();
+  const end = older ? book.coveredFrom - 1 : now;
+  const first = shiftBucket(bucket(end, frame), frame, 1 - frame.count);
+  const from = older || book.checkedThrough === null ? first :
+    Math.max(book.coveredFrom, Math.min(book.checkedThrough - 2 * sourceStep(frame), ctx.gap?.from ?? end));
+  if (from > end) return;
+
+  const request = new AbortController();
+  ctx[type] = request;
+  ctx[type + "Error"] = "";
+  const revision = book.revision;
+  updateHistoryStatus(ctx);
+  try {
+    const rows = await getCandles(ctx.symbol, frame, from, end, request.signal);
+    if (ctx !== view) return;
+    book.merge(rows, from, end, revision, exchangeNow());
+    for (const row of rows) ctx.latestSource = Math.max(ctx.latestSource, row.time);
+    if (ctx.gap && from <= ctx.gap.from && end >= ctx.gap.through) ctx.gap = null;
+    const launch = products.get(ctx.symbol)?.launch;
+    if (Number.isFinite(launch) && from <= bucket(launch, frame)) ctx.endOfHistory = true;
+    paintSnapshot(ctx);
+  } catch (error) {
+    if (!request.signal.aborted && ctx === view) {
+      const reason = error.name === "TimeoutError" ? "Delta request timed out" : error.message;
+      ctx[type + "Error"] = older ? `Earlier history unavailable: ${reason}` : `History unavailable: ${reason}`;
     }
-  }
-
-  async function getPublic(path, signal) {
-    const r = await fetch(REST + path, { signal, cache: "no-store" });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const data = await r.json();
-    if (!data.success) throw new Error(data.error?.code || data.error || "Delta Exchange API error");
-    return data.result;
-  }
-
-  // History (REST)
-  async function loadHistory() {
-    historyRequest?.abort();
-    const request = new AbortController();
-    historyRequest = request;
-    const revision = candleRevision;
-    const end = Math.floor((Date.now() - skewMs) / 1000), start = end - WINDOW[res] * 3600;
-    const params = new URLSearchParams({ symbol: SYMBOL, resolution: res, start, end });
-    const timeout = setTimeout(() => request.abort(), REQUEST_TIMEOUT_MS);
-    try {
-      const rows = await getPublic("/v2/history/candles?" + params, request.signal);
-      if (request !== historyRequest) return;
-      const history = new Map();
-      for (const row of rows) {
-        const candle = readCandle(row, number(row.time));
-        if (candle) history.set(candle.bar.time, candle);
+  } finally {
+    ctx[type] = null;
+    if (ctx === view) {
+      updateHistoryStatus(ctx);
+      if (!older && !ctx.recentError && ctx.gap && end < ctx.gap.through && exchangeNow() >= ctx.gap.through) {
+        loadHistory(ctx);
       }
-      if (!history.size) throw new Error(`No ${res} candles returned for ${SYMBOL}`);
-      const lastHistoryTime = Math.max(...history.keys());
-      // Keep candles received while the snapshot was in flight and any interval it doesn't cover yet.
-      for (const [time, candle] of liveCandles) {
-        if (candle.revision > revision || time > lastHistoryTime) history.set(time, candle);
-      }
-      const times = [...history.keys()].sort((a, b) => a - b);
-      bars = times.map((time) => history.get(time).bar);
-      vols = times.map((time) => history.get(time).vol);
-      pruneWindow();
-      renderHistory();
-      if (!hovering) showLegend(bars[bars.length - 1], vols[vols.length - 1]);
-      historyReady = true;
-      updateFooter();
-    } catch (err) {
-      if (request === historyRequest) {
-        historyReady = false;
-        $("foot").textContent = `Could not load candles: ${request.signal.aborted ? "request timed out" : err.message}. Retrying…`;
-      }
-    } finally {
-      clearTimeout(timeout);
-      if (request === historyRequest) historyRequest = null;
     }
   }
+}
 
-  // Forming candle (WebSocket)
-  function updateCandle({ bar, vol }) {
-    const lastTime = bars[bars.length - 1]?.time;
-    if (bar.time < lastTime) return;
-    if (bar.time === lastTime) {
-      bars[bars.length - 1] = bar; vols[vols.length - 1] = vol;
-      candles.update(bar); volume.update(withVolColor(vol));
-    } else {
-      bars.push(bar); vols.push(vol);
-      pruneWindow();
-      renderHistory();
-      updateFooter();
+scale.subscribeVisibleLogicalRangeChange((range) => {
+  if (!view || !range || !userMoved || range.from > 8 || !displayed.length) return;
+  clearTimeout(backfillTimer);
+  const ctx = view;
+  backfillTimer = setTimeout(() => loadHistory(ctx, true), 200);
+});
+$("older").addEventListener("click", () => loadHistory(view, true));
+
+function acceptCandle(message) {
+  const ctx = view, { frame, book } = ctx;
+  const candle = readCandle(Math.floor(number(message.cst) / 1e6), message.o, message.h, message.l, message.c, message.v);
+  const time = number(message.ts);
+  if (!candle || !fresh(time) || time / 1e6 < candle.time || candle.time < (book.coveredFrom ?? 0)) return false;
+  const step = sourceStep(frame);
+  if (candle.time > exchangeNow() + 10 || time / 1e6 >= candle.time + step || !book.live(candle, time)) return false;
+  const target = bucket(candle.time, frame);
+  const previous = ctx.latestSource;
+  ctx.latestSource = Math.max(previous, candle.time);
+  if (previous && candle.time > previous + step && candle.time > (book.checkedThrough ?? 0) && book.coveredFrom !== null) {
+    const from = Math.max(book.coveredFrom, previous);
+    ctx.gap = { from: Math.min(from, ctx.gap?.from ?? from), through: candle.time };
+    loadHistory(ctx);
+  }
+  ctx.pending.add(target);
+  ctx.paintTimer ??= setTimeout(() => paintLive(ctx), 80);
+  return markMarketTime(time);
+}
+
+function bookFor(symbol, label, frame) {
+  const key = symbol + ":" + label;
+  const book = cache.get(key) ?? new CandleBook(frame);
+  cache.delete(key);
+  cache.set(key, book);
+  if (cache.size > MAX_CACHED_VIEWS) cache.delete(cache.keys().next().value);
+  return book;
+}
+
+function productLabel() {
+  const product = products.get(view.symbol);
+  $("symName").textContent = view.symbol;
+  $("instrumentName").textContent = product?.name || "Delta Exchange India";
+  $("marketIcon").textContent = product?.asset?.slice(0, 4) || view.symbol.match(/^[A-Z0-9]{1,4}/)?.[0] || "Δ";
+  $("funding").hidden = !!product?.type && product.type !== "perpetual_futures";
+}
+
+function setPrecision() {
+  const base = quote.price ?? latest()?.close;
+  const format = priceFormat(products.get(view.symbol)?.tick ?? (view.symbol === "BTCUSD" ? "0.5" : undefined), base);
+  if (format.precision !== precision || format.minMove !== chartTick) {
+    precision = format.precision;
+    chartTick = format.minMove;
+    priceFormatter = makePriceFormatter();
+    series.applyOptions({ priceFormat: format });
+    showLatestLegend();
+  }
+}
+let chartTick = 0.5;
+
+function showPrice(price, timestamp, source) {
+  const element = $("price");
+  const previous = quote.price;
+  quote.price = price;
+  quote.priceTime = timestamp;
+  quote.source = source;
+  setPrecision();
+  const formatted = fmt(price);
+  if (element.textContent !== formatted) element.textContent = formatted;
+  if (previous !== null && price !== previous) {
+    element.classList.toggle("flash-up", price > previous);
+    element.classList.toggle("flash-dn", price < previous);
+  }
+  const title = `${formatted} · ${view.symbol}`;
+  if (document.title !== title) document.title = title;
+  showPriceSource();
+}
+
+function showPriceSource() {
+  if (quote.price === null || !quote.priceTime) {
+    $("priceSource").textContent = "";
+    return;
+  }
+  const live = socket?.readyState === WebSocket.OPEN && Date.now() - lastMarketMessage < MARKET_STALE_MS &&
+    fresh(quote.priceTime);
+  const label = quote.source === "snapshot" ? "REST snapshot" : quote.source === "trade" ?
+    (live ? "Live trade" : "Last trade") : (live ? "Live ticker" : "Last ticker");
+  $("priceSource").textContent = `${label} · ${timeLabel.format(quote.priceTime / 1000)} IST`;
+}
+
+function updateFunding(value, timestamp) {
+  const rate = number(value);
+  if (!Number.isFinite(rate) || timestamp < quote.fundingTime) return;
+  quote.fundingTime = timestamp;
+  $("fundingRate").textContent = rate.toFixed(4) + "%";
+}
+
+function applyTicker(open, close, timestamp, snapshot) {
+  if (!Number.isFinite(close) || !Number.isFinite(timestamp) || timestamp <= 0 || timestamp < quote.tickerTime) return false;
+  quote.tickerTime = timestamp;
+  const pct = change(open, close);
+  if (Number.isFinite(pct)) {
+    const delta = close - open, sign = pct >= 0 ? "+" : "";
+    $("chg").className = "chg mono " + (pct >= 0 ? "up" : "dn");
+    $("chgAbs").textContent = sign + fmt(delta);
+    $("chgPct").textContent = `(${sign}${pct.toFixed(2)}%)`;
+  } else {
+    $("chg").className = "chg";
+    $("chgAbs").textContent = "—";
+    $("chgPct").textContent = "";
+  }
+  // Keep real trades ahead of ticker snapshots unless the trade stream has been quiet.
+  if (timestamp >= quote.priceTime && (!quote.tradeTime || timestamp - quote.tradeTime > 10_000_000)) {
+    showPrice(close, timestamp, snapshot ? "snapshot" : "ticker");
+  }
+  return !snapshot && markMarketTime(timestamp);
+}
+
+async function refreshTicker(symbol, force = false) {
+  const state = quote;
+  if (state.request || (!force && Date.now() - state.restAt < RESYNC_MS) || rateLimitRemaining()) return;
+  state.request = true;
+  try {
+    const ticker = await getTickers(symbol);
+    if (state !== quote || ticker?.symbol !== symbol) return;
+    state.restAt = Date.now();
+    state.perpetual = ticker.contract_type === "perpetual_futures";
+    if (state.perpetual) reconcileSubscriptions();
+    const ts = number(ticker.timestamp);
+    applyTicker(number(ticker.open), number(ticker.close), ts, true);
+    updateFunding(ticker.funding_rate, ts);
+  } catch { /* The stream or the next refresh can provide the quote. */ }
+  finally { state.request = false; }
+}
+
+const picker = createMarketPicker({
+  onSelect(symbol) {
+    url.searchParams.set("symbol", symbol);
+    history.replaceState(null, "", url);
+    selectView(symbol, view.label);
+  },
+  onProducts(catalog) {
+    products = catalog;
+    productLabel();
+    setPrecision();
+    if (quote.price !== null) $("price").textContent = fmt(quote.price);
+    reconcileSubscriptions();
+  },
+});
+
+function selectView(symbol, label) {
+  if (view?.symbol === symbol && view.label === label) return;
+  const differentMarket = view?.symbol !== symbol;
+  if (view) {
+    view.recent?.abort(); view.older?.abort();
+    clearTimeout(view.paintTimer);
+    clearTimeout(backfillTimer);
+  }
+  const frame = FRAMES[label];
+  const book = bookFor(symbol, label, frame);
+  view = { symbol, label, frame, book, pending: new Set(), latestSource: 0 };
+  displayed = []; userMoved = false; hovering = false;
+  series.setData([]); volume.setData([]);
+  if (differentMarket) {
+    quote = { price: null, priceTime: 0, tradeTime: 0, tickerTime: 0, fundingTime: 0, restAt: 0 };
+    lastMarketMessage = 0;
+    $("price").textContent = "—";
+    $("price").classList.remove("flash-up", "flash-dn");
+    $("chg").className = "chg";
+    $("chgAbs").textContent = "—";
+    $("chgPct").textContent = "";
+    $("fundingRate").textContent = "—";
+    $("priceSource").textContent = "";
+    document.title = symbol + " · CryptoAppNew1";
+    if (socket?.readyState === WebSocket.OPEN) setConnection("Waiting for " + symbol + "…");
+  }
+  saveSetting("symbol", symbol);
+  saveSetting("tf", label);
+  for (const button of $("tf").querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.dataset.frame === label));
+  scale.applyOptions({ timeVisible: sourceStep(frame) < 86_400 });
+  picker.setActive(symbol);
+  productLabel();
+  setPrecision();
+  if (book.coveredFrom !== null) {
+    for (const time of book.rows.keys()) view.latestSource = Math.max(view.latestSource, time);
+    const launch = products.get(symbol)?.launch;
+    view.endOfHistory = Number.isFinite(launch) && book.coveredFrom <= bucket(launch, frame);
+    paintSnapshot(view);
+  } else showLatestLegend();
+  reconcileSubscriptions();
+  if (book.checkedThrough === null || exchangeMs() - book.checkedThrough * 1000 > CACHE_TTL_MS) loadHistory(view);
+  if (differentMarket) refreshTicker(symbol);
+}
+
+function sendChannels(action, channels) {
+  if (channels.length) socket.send(JSON.stringify({ type: action, payload: { channels } }));
+}
+
+function reconcileSubscriptions() {
+  if (socket?.readyState !== WebSocket.OPEN || !view) return;
+  const { symbol, frame } = view;
+  const names = ["ticker", "trades", "candlestick_" + frame.source];
+  if (products.get(symbol)?.type === "perpetual_futures" || quote.perpetual) names.push("funding_rate");
+  const desired = new Map(names.map((name) => [name + ":" + symbol, { name, symbols: [symbol] }]));
+  sendChannels("unsubscribe", [...pendingSubscriptions].filter(([key]) => !desired.has(key)).map(([, channel]) => channel));
+  sendChannels("subscribe", [...desired].filter(([key]) => !pendingSubscriptions.has(key)).map(([, channel]) => channel));
+  pendingSubscriptions = desired;
+}
+
+function setConnection(text, live = false) {
+  if ($("connText").textContent !== text) $("connText").textContent = text;
+  $("dot").classList.toggle("live", live);
+  showPriceSource();
+}
+
+function fresh(timestamp) {
+  const age = exchangeMs() - timestamp / 1000;
+  return age >= -5000 && age < MARKET_STALE_MS;
+}
+
+function markMarketTime(timestamp) {
+  if (!fresh(timestamp)) return false;
+  lastMarketMessage = Date.now();
+  return true;
+}
+
+function onMessage(message) {
+  if (message.type === "heartbeat" && Number.isFinite(message.ts_publish)) {
+    skewMs = Date.now() - message.ts_publish / 1000;
+    return;
+  }
+  if (message.sy !== view.symbol) return;
+  let active = false;
+  if (message.type === "trades") {
+    const price = number(message.p), time = number(message.t);
+    if (Number.isFinite(price) && time > quote.tradeTime && fresh(time)) {
+      quote.tradeTime = time;
+      active = markMarketTime(time);
+      showPrice(price, time, "trade");
     }
-    if (!hovering) showLegend(bar, vol);
+  } else if (message.type === "ticker") {
+    const entry = message.d?.find((item) => item.s === view.symbol);
+    if (entry) active = applyTicker(number(entry.ohlc?.[0]), number(entry.ohlc?.[3]), number(message.ts), false);
+  } else if (message.type === "candlestick_" + view.frame.source) {
+    active = acceptCandle(message);
+  } else if (message.type === "funding_rate" && fresh(number(message.ts))) {
+    updateFunding(message.fr, number(message.ts));
   }
+  if (active) setConnection("Live", true);
+}
 
-  function onCandle(m) {
-    const candle = readCandle(m, Math.floor(number(m.candle_start_time) / 1e6));
-    if (!candle) return;
-    const time = candle.bar.time, updated = Number(m.last_updated || m.timestamp) || 0;
-    if (time < bars[bars.length - 1]?.time || updated < (liveCandles.get(time)?.updated ?? 0)) return;
-    liveCandles.set(time, { ...candle, updated, revision: ++candleRevision });
-    pendingCandles.set(time, candle);
-    if (drawTimer) return;
-    drawTimer = setTimeout(() => {
-      drawTimer = 0;
-      // Coalesce updates to the same interval without dropping its final update on a rollover.
-      for (const time of [...pendingCandles.keys()].sort((a, b) => a - b)) updateCandle(pendingCandles.get(time));
-      pendingCandles.clear();
-    }, 100);
-  }
+function connect() {
+  setConnection("Connecting…");
+  lastMessage = Date.now();
+  const stream = new WebSocket(SOCKET);
+  socket = stream;
+  let openedAt = 0;
+  stream.onopen = () => {
+    openedAt = Date.now();
+    pendingSubscriptions.clear();
+    lastMarketMessage = 0;
+    setConnection("Waiting for live data…");
+    stream.send(JSON.stringify({ type: "enable_heartbeat" }));
+    reconcileSubscriptions();
+    if (hasConnected) loadHistory(view);
+    hasConnected = true;
+  };
+  stream.onmessage = (event) => {
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (stream !== socket || !message?.type) return;
+    lastMessage = Date.now();
+    if (openedAt && Date.now() - openedAt >= FEED_TIMEOUT_MS) retry = MIN_RECONNECT_MS;
+    onMessage(message);
+  };
+  stream.onclose = () => {
+    if (stream !== socket) return;
+    lastMarketMessage = 0;
+    setConnection(`Reconnecting in ${Math.ceil(retry / 1000)}s…`);
+    setTimeout(connect, retry);
+    retry = Math.min(30_000, retry * 2);
+  };
+  stream.onerror = () => stream.close();
+}
 
-  // Price and ticker (WebSocket)
-  function showPrice(p) {
-    const el = $("price");
-    el.textContent = fmt(p);
-    if (lastPrice !== null && p !== lastPrice) {
-      el.classList.remove("flash-up", "flash-dn"); void el.offsetWidth;
-      el.classList.add(p > lastPrice ? "flash-up" : "flash-dn");
-    }
-    lastPrice = p;
-    document.title = `${fmt(p)} · ${SYMBOL}`;
-  }
-  function onTrade(m) {
-    const price = number(m?.price), time = Number(m?.timestamp) || 0;
-    if (!Number.isFinite(price) || time < lastTradeTime) return;
-    lastTradeTime = time;
-    showPrice(price);
-  }
-  function onTicker(m, priceFallback = false) {
-    if (!m || m.symbol !== SYMBOL) return;
-    const time = Number(m.timestamp) || 0;
-    if (time < lastTickerTime) return;
-    lastTickerTime = time;
-    const open = number(m.open), close = number(m.close), funding = number(m.funding_rate);
-    if (Number.isFinite(open) && open !== 0 && Number.isFinite(close)) {
-      const ch = close - open, pct = ch / open * 100, up = ch >= 0;
-      $("chg").className = "chg mono " + (up ? "up" : "dn");
-      $("chgAbs").textContent = (up ? "+" : "") + fmt(ch);
-      $("chgPct").textContent = `(${up ? "+" : ""}${pct.toFixed(2)}%)`;
-    }
-    if ((lastPrice === null || priceFallback) && Number.isFinite(close)) showPrice(close);
-    $("funding").hidden = !!m.contract_type && m.contract_type !== "perpetual_futures" && !Number.isFinite(funding);
-    $("fundingRate").textContent = Number.isFinite(funding) ? funding.toFixed(4) + "%" : "—";
-  }
+for (const [label, frame] of Object.entries(FRAMES)) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.dataset.frame = label;
+  button.setAttribute("aria-pressed", "false");
+  if (frame.aggregate) button.title = "Aggregated from " + frame.source + " Delta candles";
+  $("tf").append(button);
+}
+$("tf").addEventListener("click", (event) => {
+  const label = event.target.closest("[data-frame]")?.dataset.frame;
+  if (label) selectView(view.symbol, label);
+});
 
-  async function loadTicker() {
-    try {
-      const data = await getPublic("/v2/tickers/" + encodeURIComponent(SYMBOL), AbortSignal.timeout(REQUEST_TIMEOUT_MS));
-      onTicker(data, !socketLive);
-    } catch {
-      // The stream and the next REST resync can still supply the ticker.
-    }
+selectView(initialSymbol, Object.hasOwn(FRAMES, savedFrame) ? savedFrame : "5m");
+picker.refreshProducts();
+connect();
+setInterval(() => {
+  if (!document.hidden) {
+    loadHistory(view);
+    refreshTicker(view.symbol);
   }
-
-  function resync() {
-    loadHistory();
-    loadTicker();
+}, RESYNC_MS);
+setInterval(() => {
+  if (socket?.readyState <= WebSocket.OPEN && Date.now() - lastMessage > FEED_TIMEOUT_MS) socket.close();
+  if (socket?.readyState === WebSocket.OPEN && lastMarketMessage && Date.now() - lastMarketMessage >= MARKET_STALE_MS) {
+    setConnection("Waiting for fresh market data…");
   }
-
-  function subscribe(type, names) {
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type, payload: { channels: names.map((name) => ({ name, symbols: [SYMBOL] })) } }));
-    }
-  }
-  function connect() {
-    setConn(false, "Connecting…");
-    lastMessageAt = Date.now();
-    const socket = new WebSocket(WSS);
-    ws = socket;
-    socket.onopen = () => {
-      setConn(false, "Waiting for live data…");
-      socket.send(JSON.stringify({ type: "enable_heartbeat" }));
-      subscribe("subscribe", ["all_trades", "v2/ticker", "candlestick_" + res]);
-    };
-    socket.onmessage = (e) => {
-      let m;
-      try { m = JSON.parse(e.data); } catch { return; }
-      if (!m?.type) return;
-      lastMessageAt = Date.now();
-      if (m.type === "heartbeat" && Number.isFinite(m.ts_publish)) skewMs = lastMessageAt - m.ts_publish / 1000;
-      if (m.symbol !== SYMBOL) return;
-      if (m.type === "all_trades") onTrade(m);
-      else if (m.type === "all_trades_snapshot") onTrade(m.trades?.[0]);
-      else if (m.type === "v2/ticker") onTicker(m);
-      else if (m.type === "candlestick_" + res) onCandle(m);
-      else return;
-      if (!socketLive) {
-        if (retry !== 1000) resync();
-        retry = 1000;
-        setConn(true, "Live");
-      }
-    };
-    socket.onclose = () => {
-      setConn(false, `Reconnecting in ${Math.round(retry / 1000)}s…`);
-      setTimeout(connect, retry);
-      retry = Math.min(retry * 2, 30000);
-    };
-    socket.onerror = () => socket.close();
-  }
-  function setConn(live, text) {
-    socketLive = live;
-    $("dot").classList.toggle("live", live);
-    $("connText").textContent = text;
-  }
-
-  // Legend (crosshair)
-  let hovering = false;
-  function showLegend(b, v) {
-    const cls = b ? (b.close >= b.open ? "up" : "dn") : "";
-    $("lgTime").textContent = b ? new Date(b.time * 1000).toISOString().slice(5, 16).replace("T", " ").replace("-", "/") : "";
-    for (const [id, val] of [["lgO", b?.open], ["lgH", b?.high], ["lgL", b?.low], ["lgC", b?.close]]) {
-      $(id).textContent = fmt(val);
-      $(id).className = cls;
-    }
-    $("lgV").textContent = v ? Intl.NumberFormat("en-US", { notation: "compact" }).format(v.value) : "—";
-  }
-  chart.subscribeCrosshairMove((p) => {
-    const b = p.time && p.seriesData.get(candles);
-    hovering = !!b;
-    if (b) showLegend(b, vols.find((v) => v.time === p.time));
-    else showLegend(bars[bars.length - 1], vols[vols.length - 1]);
-  });
-
-  // Timeframe switch
-  function markTf() {
-    document.querySelectorAll("#tf button").forEach((button) => {
-      const active = button.dataset.res === res;
-      button.classList.toggle("on", active);
-      button.setAttribute("aria-pressed", String(active));
-    });
-  }
-  $("tf").addEventListener("click", (e) => {
-    const nr = e.target.dataset?.res;
-    if (!Object.hasOwn(SEC, nr) || nr === res) return;
-    subscribe("unsubscribe", ["candlestick_" + res]);
-    res = nr; localStorageSet("tf", res); markTf();
-    clearTimeout(drawTimer);
-    drawTimer = 0;
-    pendingCandles.clear();
-    liveCandles.clear();
-    bars = []; vols = []; userMoved = false; hovering = false; historyReady = false;
-    candles.setData([]); volume.setData([]); showLegend();
-    $("foot").textContent = `Loading ${res} candles…`;
-    subscribe("subscribe", ["candlestick_" + res]);
-    loadHistory();
-  });
-
-  function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
-  function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch { } }
-
-  if (!Object.hasOwn(SEC, res)) res = "5m";
-  markTf();
-  resync();
-  connect();
-  setInterval(resync, RESYNC_MS); // periodic resync guards against missed messages
-  setInterval(() => {
-    if (Date.now() - lastMessageAt > HEARTBEAT_TIMEOUT_MS && ws?.readyState <= WebSocket.OPEN) ws.close();
-  }, 5_000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) resync(); });
-})();
+}, 5000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (view.book.checkedThrough === null || exchangeMs() - view.book.checkedThrough * 1000 > CACHE_TTL_MS) loadHistory(view);
+  refreshTicker(view.symbol);
+  picker.refreshProducts();
+});

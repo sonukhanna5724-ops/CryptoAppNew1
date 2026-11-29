@@ -7,10 +7,10 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="BTC Live">
+<meta name="apple-mobile-web-app-title" content="CryptoAppNew1">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f7931a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'%3E%E2%82%BF%3C/text%3E%3C/svg%3E">
-<title>BTC Live · CryptoAppNew1</title>
+<title>CryptoAppNew1</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
@@ -19,24 +19,36 @@
 <body>
 <main class="app">
   <header class="top">
-    <div class="sym">
-      <div class="coin">₿</div>
-      <div>
-        <div class="sym-name"><span id="symName">BTCUSD</span></div>
-        <div class="conn"><span class="dot" id="dot"></span><span id="connText">Connecting…</span></div>
-      </div>
+    <div class="market">
+      <button type="button" class="market-trigger" id="marketButton" aria-label="Select market"
+        aria-expanded="false" aria-controls="marketPanel">
+        <span class="coin" id="marketIcon" aria-hidden="true">BTC</span>
+        <span class="market-label">
+          <strong id="symName">BTCUSD</strong>
+          <small id="instrumentName">Delta Exchange India</small>
+        </span>
+        <span class="chevron" aria-hidden="true"></span>
+      </button>
+      <section class="market-panel" id="marketPanel" aria-label="Markets" hidden>
+        <input id="marketSearch" type="search" aria-label="Search markets" placeholder="Search markets"
+          autocomplete="off" spellcheck="false">
+        <p id="marketStatus" class="market-status" role="status"></p>
+        <div class="market-head" aria-hidden="true"><span>Market</span><span>Last price</span><span>24h</span><span>24h vol</span></div>
+        <div class="market-list" id="marketList"></div>
+        <button type="button" id="marketMore" class="secondary" hidden>Show more markets</button>
+      </section>
     </div>
-    <div class="tf" id="tf" role="group" aria-label="Timeframe">
-      <button data-res="1m" aria-pressed="false">1m</button><button data-res="5m" class="on" aria-pressed="true">5m</button><button data-res="15m" aria-pressed="false">15m</button><button data-res="1h" aria-pressed="false">1h</button>
-    </div>
+    <div class="tf" id="tf" role="group" aria-label="Timeframe"></div>
   </header>
 
   <section class="hero">
+    <div class="conn" role="status"><span class="dot" id="dot"></span><span id="connText">Connecting…</span></div>
     <div class="price-row">
       <div class="price mono" id="price">—</div>
       <div class="chg" id="chg"><span id="chgAbs">—</span><span id="chgPct"></span></div>
       <div class="funding muted small" id="funding">Funding <b class="mono" id="fundingRate">—</b></div>
     </div>
+    <div class="muted small" id="priceSource"></div>
   </section>
 
   <section class="card chart-card">
@@ -48,11 +60,12 @@
   </section>
 
   <footer class="foot muted small">
-    <span id="foot">Loading candles…</span>
+    <div class="history"><span id="foot" role="status">Loading candles…</span>
+      <button type="button" id="older" class="secondary" hidden>Load earlier candles</button></div>
     <span>TradingView Lightweight Charts™ © 2023 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView, Inc.</a> · Data: Delta Exchange India (public API)</span>
   </footer>
 </main>
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>
