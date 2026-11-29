@@ -7,10 +7,10 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="BTC Live">
+<meta name="apple-mobile-web-app-title" content="CryptoAppNew1">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f7931a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'%3E%E2%82%BF%3C/text%3E%3C/svg%3E">
-<title>BTC Live · CryptoApp</title>
+<title>CryptoAppNew1</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
@@ -19,22 +19,48 @@
 <body>
 <main class="app">
   <header class="top">
-    <div class="sym">
-      <div class="coin">₿</div>
-      <div>
-        <div class="sym-name"><span id="symName">BTCUSD</span></div>
-        <div class="conn"><span class="dot" id="dot"></span><span id="connText">Connecting…</span></div>
-      </div>
+    <div class="market">
+      <button type="button" class="market-trigger" id="marketButton" aria-label="Select market"
+        aria-expanded="false" aria-controls="marketPanel">
+        <span class="coin" id="marketIcon" aria-hidden="true">BTC</span>
+        <span class="market-label">
+          <strong id="symName">BTCUSD</strong>
+          <small id="instrumentName">Delta Exchange India</small>
+        </span>
+        <span class="chevron" aria-hidden="true"></span>
+      </button>
+      <section class="market-panel" id="marketPanel" aria-label="Markets" hidden>
+        <input id="marketSearch" type="search" aria-label="Search markets" placeholder="Search markets"
+          autocomplete="off" spellcheck="false">
+        <p id="marketStatus" class="market-status" role="status"></p>
+        <div class="market-head" aria-hidden="true"><span>Market</span><span>Last price</span><span>24h</span><span>24h vol</span></div>
+        <div class="market-list" id="marketList"></div>
+        <button type="button" id="marketMore" class="secondary" hidden>Show more markets</button>
+      </section>
     </div>
-    <div class="tf" id="tf" role="tablist" aria-label="Timeframe">
-      <button data-res="1m">1m</button><button data-res="5m" class="on">5m</button><button data-res="15m">15m</button><button data-res="1h">1h</button>
+    <div class="tf" id="tf" role="group" aria-label="Timeframe"></div>
+    <div class="chart-toolbar">
+      <label for="chartType">Chart type</label>
+      <select id="chartType">
+        <option value="candlestick">Candlestick</option>
+        <option value="heikin-ashi">Heikin Ashi</option>
+        <option value="line">Line</option>
+        <option value="bar">OHLC Bar</option>
+        <option value="renko">Renko</option>
+        <option value="point-figure">Point &amp; Figure</option>
+      </select>
+      <button type="button" class="secondary" id="chartSettingsButton" hidden>Chart settings</button>
     </div>
   </header>
 
   <section class="hero">
+    <div class="conn" role="status"><span class="dot" id="dot"></span><span id="connText">Connecting…</span></div>
     <div class="price-row">
       <div class="price mono" id="price">—</div>
-      <div class="chg" id="chg"><span id="chgAbs">—</span><span id="chgPct"></span></div>    </div>
+      <div class="chg" id="chg"><span id="chgAbs">—</span><span id="chgPct"></span></div>
+      <div class="funding muted small" id="funding">Funding <b class="mono" id="fundingRate">—</b></div>
+    </div>
+    <div class="muted small" id="priceSource"></div>
   </section>
 
   <section class="card chart-card">
@@ -42,15 +68,56 @@
       <span class="lg-time" id="lgTime"></span>
       <span>O <b id="lgO">—</b></span><span>H <b id="lgH">—</b></span><span>L <b id="lgL">—</b></span><span>C <b id="lgC">—</b></span>
       <span class="lg-vol">V <b id="lgV">—</b></span>
-    </div>    <div id="chart"></div>
+    </div>
+    <div id="chartDetails" class="chart-details muted small" hidden>
+      <div id="chartMethod"></div>
+      <div id="eventLegend" class="mono"></div>
+      <div id="eventStatus" role="status"></div>
+    </div>
+    <div id="chart"></div>
   </section>
 
   <footer class="foot muted small">
-    <span id="foot">Last 6h of 5m candles · live over WebSocket</span>
-    <span>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts™ · Data: Delta Exchange (public API)</span>
+    <div class="history"><span id="foot" role="status">Loading candles…</span>
+      <button type="button" id="older" class="secondary" hidden>Load earlier candles</button></div>
+    <span>TradingView Lightweight Charts™ © 2023 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView, Inc.</a> · Data: Delta Exchange India (public API)</span>
   </footer>
 </main>
-<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-<script src="app.js"></script>
+<dialog id="chartSettings" aria-labelledby="chartSettingsTitle">
+  <form id="chartSettingsForm">
+    <h2 id="chartSettingsTitle">Chart settings</h2>
+    <div class="chart-fields">
+      <label>Sizing method
+        <select name="mode"><option value="percent">Logarithmic percentage</option>
+          <option value="fixed">Fixed absolute</option><option value="atr" id="atrMode">ATR (14) at initialization</option></select>
+      </label>
+      <label id="percentPresets">Percentage preset <select name="preset"></select></label>
+      <label id="percentSize">Size (%) <input name="percent" type="number" step="any" min="0.01" max="50"></label>
+      <label id="fixedSize">Absolute size <input name="fixed" type="number" step="any" min="0"></label>
+      <label id="atrMultiplier">ATR multiplier <input name="atr" type="number" step="any" min="0.1" max="20"></label>
+      <label>Reversal <input name="reversal" type="number" step="1" min="1" max="100" list="reversalPresets"></label>
+      <datalist id="reversalPresets"><option value="1"><option value="2"><option value="3"><option value="4"><option value="5"></datalist>
+      <label>Plotting method
+        <select name="method"><option value="close">Close Only</option><option value="high-low">High–Low</option></select>
+      </label>
+      <label>Underlying timeframe <select name="frame"></select></label>
+      <label><span id="upColorLabel">Bullish color</span> <input name="up" type="color"></label>
+      <label><span id="downColorLabel">Bearish color</span> <input name="down" type="color"></label>
+      <label id="provisionalOption" class="chart-toggle"><input name="provisional" type="checkbox"> Show provisional brick</label>
+      <label id="gridOption" class="chart-toggle"><input name="grid" type="checkbox"> Show price grid</label>
+      <label>Source candle limit <input name="maxBars" type="number" step="1" min="200" max="10000"></label>
+      <label><span id="unitLimitLabel">Brick or box limit</span>
+        <input name="maxUnits" type="number" step="1" min="500" max="25000"></label>
+    </div>
+    <p id="chartSettingsError" role="alert"></p>
+    <div class="chart-settings-actions">
+      <button class="secondary" type="button" id="resetChartSettings">Reset to Defaults</button>
+      <button class="secondary" type="button" id="cancelChartSettings">Cancel</button>
+      <button class="primary-chart" type="submit">Apply</button>
+    </div>
+  </form>
+</dialog>
+<script src="vendor/lightweight-charts.standalone.production.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>
