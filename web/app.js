@@ -1,4 +1,4 @@
-// CryptoApp live chart: TradingView Lightweight Charts + Delta Exchange public REST/WebSocket (no login).
+// CryptoAppNew1 live chart: TradingView Lightweight Charts + Delta Exchange India public market data.
 // History comes from REST /v2/history/candles. The forming candle streams over WebSocket `candlestick_<res>`,
 // and the price panel over `all_trades` and `v2/ticker`. When a new candle opens, the oldest drops off,
 // so the window length stays fixed.
@@ -10,6 +10,8 @@
   const WINDOW = { "1m": 2, "5m": 6, "15m": 18, "1h": 72 }; // hours of history per timeframe
   const SEC = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600 };
   const RESYNC_MS = 60_000;
+  const HEARTBEAT_TIMEOUT_MS = 35_000;
+  const REQUEST_TIMEOUT_MS = 10_000;
 
   const $ = (id) => document.getElementById(id);
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -17,7 +19,10 @@
   $("symName").textContent = SYMBOL;
 
   let res = localStorageGet("tf") || "5m";
-  let bars = [], vols = [], skewMs = 0, lastPrice = null, ws, retry = 1000, pendingCandle = null, drawTimer = 0;
+  let bars = [], vols = [], skewMs = 0, lastPrice = null, lastTradeTime = 0, lastTickerTime = 0;
+  let ws, socketLive = false, lastMessageAt = 0, retry = 1000, drawTimer = 0;
+  let historyRequest, historyReady = false, candleRevision = 0;
+  const liveCandles = new Map(), pendingCandles = new Map();
 
   // Chart setup
   const chart = LightweightCharts.createChart($("chart"), {
@@ -55,46 +60,120 @@
   new ResizeObserver(() => { if (!userMoved) requestAnimationFrame(fit); }).observe($("chart"));
 
   const withVolColor = (v) => ({ time: v.time, value: v.value, color: (v.up ? css("--up") : css("--dn")) + "55" });
-  const toBar = (k) => ({ time: k.time + IST, open: +k.open, high: +k.high, low: +k.low, close: +k.close });
-  const toVol = (k) => ({ time: k.time + IST, value: +(k.volume || 0), up: +k.close >= +k.open });
+  const number = (value) => value == null || value === "" ? NaN : Number(value);
+  function readCandle(k, seconds) {
+    const time = seconds + IST;
+    const [open, high, low, close] = [k.open, k.high, k.low, k.close].map(number);
+    if (!Number.isInteger(seconds) || seconds <= 0 || ![open, high, low, close].every(Number.isFinite)) return null;
+    const value = number(k.volume);
+    return { bar: { time, open, high, low, close },
+             vol: { time, value: Number.isFinite(value) ? value : 0, up: close >= open } };
+  }
+
+  function pruneWindow() {
+    const earliest = bars[bars.length - 1].time - (WINDOW[res] * 3600 - SEC[res]);
+    while (bars.length && bars[0].time < earliest) { bars.shift(); vols.shift(); }
+    for (const time of liveCandles.keys()) {
+      if (time < earliest) liveCandles.delete(time);
+    }
+  }
+
+  function renderHistory() {
+    candles.setData(bars);
+    volume.setData(vols.map(withVolColor));
+    if (!userMoved) fit();
+  }
+
+  function updateFooter() {
+    if (historyReady) {
+      $("foot").textContent = `Last ${WINDOW[res]}h of ${res} candles (${bars.length}) · IST`;
+    }
+  }
+
+  async function getPublic(path, signal) {
+    const r = await fetch(REST + path, { signal, cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    if (!data.success) throw new Error(data.error?.code || data.error || "Delta Exchange API error");
+    return data.result;
+  }
 
   // History (REST)
-  async function loadHistory(fit) {
+  async function loadHistory() {
+    historyRequest?.abort();
+    const request = new AbortController();
+    historyRequest = request;
+    const revision = candleRevision;
     const end = Math.floor((Date.now() - skewMs) / 1000), start = end - WINDOW[res] * 3600;
-    const r = await fetch(`${REST}/v2/history/candles?symbol=${SYMBOL}&resolution=${res}&start=${start}&end=${end}`);
-    const j = await r.json();
-    if (!j.success) throw new Error(JSON.stringify(j.error));
-    const rows = j.result.sort((a, b) => a.time - b.time);
-    bars = rows.map(toBar); vols = rows.map(toVol);
-    candles.setData(bars); volume.setData(vols.map(withVolColor));
-    if (fit) userMoved = false;
-    if (!userMoved) chart.timeScale().fitContent();
-    showLegend(bars[bars.length - 1], vols[vols.length - 1]);
-    $("foot").textContent = `Last ${WINDOW[res]}h of ${res} candles (${bars.length}) · live over WebSocket · IST`;
+    const params = new URLSearchParams({ symbol: SYMBOL, resolution: res, start, end });
+    const timeout = setTimeout(() => request.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const rows = await getPublic("/v2/history/candles?" + params, request.signal);
+      if (request !== historyRequest) return;
+      const history = new Map();
+      for (const row of rows) {
+        const candle = readCandle(row, number(row.time));
+        if (candle) history.set(candle.bar.time, candle);
+      }
+      if (!history.size) throw new Error(`No ${res} candles returned for ${SYMBOL}`);
+      const lastHistoryTime = Math.max(...history.keys());
+      // Keep candles received while the snapshot was in flight and any interval it doesn't cover yet.
+      for (const [time, candle] of liveCandles) {
+        if (candle.revision > revision || time > lastHistoryTime) history.set(time, candle);
+      }
+      const times = [...history.keys()].sort((a, b) => a - b);
+      bars = times.map((time) => history.get(time).bar);
+      vols = times.map((time) => history.get(time).vol);
+      pruneWindow();
+      renderHistory();
+      if (!hovering) showLegend(bars[bars.length - 1], vols[vols.length - 1]);
+      historyReady = true;
+      updateFooter();
+    } catch (err) {
+      if (request === historyRequest) {
+        historyReady = false;
+        $("foot").textContent = `Could not load candles: ${request.signal.aborted ? "request timed out" : err.message}. Retrying…`;
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (request === historyRequest) historyRequest = null;
+    }
   }
 
   // Forming candle (WebSocket)
-  function onCandle(m) {
-    const t = Math.round(m.candle_start_time / 1e6) + IST;
-    const bar = { time: t, open: +m.open, high: +m.high, low: +m.low, close: +m.close };
-    const vol = { time: t, value: +(m.volume || 0), up: bar.close >= bar.open };
-    const last = bars[bars.length - 1];
-    if (!last || t < last.time) return;                       // stale message
-    if (t === last.time) {
+  function updateCandle({ bar, vol }) {
+    const lastTime = bars[bars.length - 1]?.time;
+    if (bar.time < lastTime) return;
+    if (bar.time === lastTime) {
       bars[bars.length - 1] = bar; vols[vols.length - 1] = vol;
       candles.update(bar); volume.update(withVolColor(vol));
-    } else {                                                  // a new interval opened: append it, expire the oldest
+    } else {
       bars.push(bar); vols.push(vol);
-      const keep = Math.round(WINDOW[res] * 3600 / SEC[res]);
-      while (bars.length > keep) { bars.shift(); vols.shift(); }
-      candles.setData(bars); volume.setData(vols.map(withVolColor));
-      if (!userMoved) chart.timeScale().fitContent();
+      pruneWindow();
+      renderHistory();
+      updateFooter();
     }
     if (!hovering) showLegend(bar, vol);
   }
 
+  function onCandle(m) {
+    const candle = readCandle(m, Math.floor(number(m.candle_start_time) / 1e6));
+    if (!candle) return;
+    const time = candle.bar.time, updated = Number(m.last_updated || m.timestamp) || 0;
+    if (time < bars[bars.length - 1]?.time || updated < (liveCandles.get(time)?.updated ?? 0)) return;
+    liveCandles.set(time, { ...candle, updated, revision: ++candleRevision });
+    pendingCandles.set(time, candle);
+    if (drawTimer) return;
+    drawTimer = setTimeout(() => {
+      drawTimer = 0;
+      // Coalesce updates to the same interval without dropping its final update on a rollover.
+      for (const time of [...pendingCandles.keys()].sort((a, b) => a - b)) updateCandle(pendingCandles.get(time));
+      pendingCandles.clear();
+    }, 100);
+  }
+
   // Price and ticker (WebSocket)
-  function onTrade(p) {
+  function showPrice(p) {
     const el = $("price");
     el.textContent = fmt(p);
     if (lastPrice !== null && p !== lastPrice) {
@@ -104,52 +183,98 @@
     lastPrice = p;
     document.title = `${fmt(p)} · ${SYMBOL}`;
   }
-  function onTicker(m) {
-    if (m.open && m.close) {
-      const ch = m.close - m.open, pct = ch / m.open * 100, up = ch >= 0;
+  function onTrade(m) {
+    const price = number(m?.price), time = Number(m?.timestamp) || 0;
+    if (!Number.isFinite(price) || time < lastTradeTime) return;
+    lastTradeTime = time;
+    showPrice(price);
+  }
+  function onTicker(m, priceFallback = false) {
+    if (!m || m.symbol !== SYMBOL) return;
+    const time = Number(m.timestamp) || 0;
+    if (time < lastTickerTime) return;
+    lastTickerTime = time;
+    const open = number(m.open), close = number(m.close), funding = number(m.funding_rate);
+    if (Number.isFinite(open) && open !== 0 && Number.isFinite(close)) {
+      const ch = close - open, pct = ch / open * 100, up = ch >= 0;
       $("chg").className = "chg mono " + (up ? "up" : "dn");
       $("chgAbs").textContent = (up ? "+" : "") + fmt(ch);
       $("chgPct").textContent = `(${up ? "+" : ""}${pct.toFixed(2)}%)`;
-      if (lastPrice === null) onTrade(+m.close);
+    }
+    if ((lastPrice === null || priceFallback) && Number.isFinite(close)) showPrice(close);
+    $("funding").hidden = !!m.contract_type && m.contract_type !== "perpetual_futures" && !Number.isFinite(funding);
+    $("fundingRate").textContent = Number.isFinite(funding) ? funding.toFixed(4) + "%" : "—";
+  }
+
+  async function loadTicker() {
+    try {
+      const data = await getPublic("/v2/tickers/" + encodeURIComponent(SYMBOL), AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+      onTicker(data, !socketLive);
+    } catch {
+      // The stream and the next REST resync can still supply the ticker.
     }
   }
 
-  function subscribe(type, channels) { ws && ws.readyState === 1 && ws.send(JSON.stringify({ type, payload: { channels } })); }
+  function resync() {
+    loadHistory();
+    loadTicker();
+  }
+
+  function subscribe(type, names) {
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type, payload: { channels: names.map((name) => ({ name, symbols: [SYMBOL] })) } }));
+    }
+  }
   function connect() {
     setConn(false, "Connecting…");
-    ws = new WebSocket(WSS);
-    ws.onopen = () => {
-      retry = 1000; setConn(true, "Live");
-      ws.send(JSON.stringify({ type: "enable_heartbeat" }));
-      subscribe("subscribe", [
-        { name: "all_trades", symbols: [SYMBOL] }, { name: "v2/ticker", symbols: [SYMBOL] },
-        { name: "candlestick_" + res, symbols: [SYMBOL] },
-      ]);
+    lastMessageAt = Date.now();
+    const socket = new WebSocket(WSS);
+    ws = socket;
+    socket.onopen = () => {
+      setConn(false, "Waiting for live data…");
+      socket.send(JSON.stringify({ type: "enable_heartbeat" }));
+      subscribe("subscribe", ["all_trades", "v2/ticker", "candlestick_" + res]);
     };
-    ws.onmessage = (e) => {
-      const m = JSON.parse(e.data);
-      if (m.timestamp) skewMs = Date.now() - m.timestamp / 1000;
-      if (m.symbol && m.symbol !== SYMBOL) return;
-      if (m.type === "all_trades") onTrade(+m.price);
+    socket.onmessage = (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (!m?.type) return;
+      lastMessageAt = Date.now();
+      if (m.type === "heartbeat" && Number.isFinite(m.ts_publish)) skewMs = lastMessageAt - m.ts_publish / 1000;
+      if (m.symbol !== SYMBOL) return;
+      if (m.type === "all_trades") onTrade(m);
+      else if (m.type === "all_trades_snapshot") onTrade(m.trades?.[0]);
       else if (m.type === "v2/ticker") onTicker(m);
-      else if (m.type === "candlestick_" + res) {
-        pendingCandle = m;                                     // coalesce bursts; a timer keeps working in background tabs
-        if (!drawTimer) drawTimer = setTimeout(() => { drawTimer = 0; if (pendingCandle) { onCandle(pendingCandle); pendingCandle = null; } }, 100);
+      else if (m.type === "candlestick_" + res) onCandle(m);
+      else return;
+      if (!socketLive) {
+        if (retry !== 1000) resync();
+        retry = 1000;
+        setConn(true, "Live");
       }
     };
-    ws.onclose = () => { setConn(false, `Reconnecting in ${Math.round(retry / 1000)}s…`); setTimeout(connect, retry); retry = Math.min(retry * 2, 30000); };
-    ws.onerror = () => ws.close();
+    socket.onclose = () => {
+      setConn(false, `Reconnecting in ${Math.round(retry / 1000)}s…`);
+      setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 30000);
+    };
+    socket.onerror = () => socket.close();
   }
-  function setConn(live, text) { $("dot").classList.toggle("live", live); $("connText").textContent = text; }
+  function setConn(live, text) {
+    socketLive = live;
+    $("dot").classList.toggle("live", live);
+    $("connText").textContent = text;
+  }
 
   // Legend (crosshair)
   let hovering = false;
   function showLegend(b, v) {
-    if (!b) return;
-    const up = b.close >= b.open, cls = up ? "up" : "dn";
-    const d = new Date((b.time) * 1000);
-    $("lgTime").textContent = d.toISOString().slice(5, 16).replace("T", " ").replace("-", "/");
-    for (const [id, val] of [["lgO", b.open], ["lgH", b.high], ["lgL", b.low], ["lgC", b.close]]) { $(id).textContent = fmt(val); $(id).className = cls; }
+    const cls = b ? (b.close >= b.open ? "up" : "dn") : "";
+    $("lgTime").textContent = b ? new Date(b.time * 1000).toISOString().slice(5, 16).replace("T", " ").replace("-", "/") : "";
+    for (const [id, val] of [["lgO", b?.open], ["lgH", b?.high], ["lgL", b?.low], ["lgC", b?.close]]) {
+      $(id).textContent = fmt(val);
+      $(id).className = cls;
+    }
     $("lgV").textContent = v ? Intl.NumberFormat("en-US", { notation: "compact" }).format(v.value) : "—";
   }
   chart.subscribeCrosshairMove((p) => {
@@ -160,23 +285,39 @@
   });
 
   // Timeframe switch
-  function markTf() { document.querySelectorAll("#tf button").forEach((b) => b.classList.toggle("on", b.dataset.res === res)); }
-  $("tf").addEventListener("click", async (e) => {
-    const nr = e.target.dataset && e.target.dataset.res;
-    if (!nr || nr === res) return;
-    subscribe("unsubscribe", [{ name: "candlestick_" + res, symbols: [SYMBOL] }]);
+  function markTf() {
+    document.querySelectorAll("#tf button").forEach((button) => {
+      const active = button.dataset.res === res;
+      button.classList.toggle("on", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  }
+  $("tf").addEventListener("click", (e) => {
+    const nr = e.target.dataset?.res;
+    if (!Object.hasOwn(SEC, nr) || nr === res) return;
+    subscribe("unsubscribe", ["candlestick_" + res]);
     res = nr; localStorageSet("tf", res); markTf();
-    await loadHistory(true).catch(showError);
-    subscribe("subscribe", [{ name: "candlestick_" + res, symbols: [SYMBOL] }]);
+    clearTimeout(drawTimer);
+    drawTimer = 0;
+    pendingCandles.clear();
+    liveCandles.clear();
+    bars = []; vols = []; userMoved = false; hovering = false; historyReady = false;
+    candles.setData([]); volume.setData([]); showLegend();
+    $("foot").textContent = `Loading ${res} candles…`;
+    subscribe("subscribe", ["candlestick_" + res]);
+    loadHistory();
   });
 
-  function showError(err) { $("foot").textContent = "Could not load candles: " + err.message + ". Retrying…"; }
   function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
   function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch { } }
 
-  if (!SEC[res]) res = "5m";
+  if (!Object.hasOwn(SEC, res)) res = "5m";
   markTf();
-  loadHistory(true).catch(showError).finally(connect);
-  setInterval(() => loadHistory(false).catch(showError), RESYNC_MS); // periodic resync guards against missed messages
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) loadHistory(false).catch(showError); });
+  resync();
+  connect();
+  setInterval(resync, RESYNC_MS); // periodic resync guards against missed messages
+  setInterval(() => {
+    if (Date.now() - lastMessageAt > HEARTBEAT_TIMEOUT_MS && ws?.readyState <= WebSocket.OPEN) ws.close();
+  }, 5_000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) resync(); });
 })();

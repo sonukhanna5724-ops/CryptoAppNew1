@@ -19,7 +19,7 @@
             "shell": "bash",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-main.sh\"",
             "timeout": 10,
-            "statusMessage": "Checking CryptoApp branch rules"
+            "statusMessage": "Checking CryptoAppNew1 branch rules"
           }
         ]
       }

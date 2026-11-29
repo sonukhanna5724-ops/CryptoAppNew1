@@ -14,11 +14,12 @@ candle moves live. Zoom and pan are kept across refreshes.
 import argparse
 import json
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import plotly.graph_objects as go
-from dash import Dash, Input, Output, dcc, html
+from dash import Dash, Input, Output, dcc, html, no_update
 from plotly.subplots import make_subplots
 
 BASE = "https://api.india.delta.exchange"
@@ -37,7 +38,7 @@ ARGS = p.parse_args()
 
 
 def get(path: str) -> dict:
-    req = urllib.request.Request(BASE + path, headers={"User-Agent": "CryptoApp/0.1"})
+    req = urllib.request.Request(BASE + path, headers={"User-Agent": "CryptoAppNew1/0.1"})
     with urllib.request.urlopen(req, timeout=10) as r:
         body = json.load(r)
     if not body.get("success"):
@@ -48,7 +49,8 @@ def get(path: str) -> dict:
 def candles() -> list[dict]:
     end = int(time.time())
     start = end - int(ARGS.hours * 3600)
-    rows = get(f"/v2/history/candles?symbol={ARGS.symbol}&resolution={ARGS.resolution}&start={start}&end={end}")
+    query = urllib.parse.urlencode(dict(symbol=ARGS.symbol, resolution=ARGS.resolution, start=start, end=end))
+    rows = get("/v2/history/candles?" + query)
     return sorted(rows, key=lambda c: c["time"])  # API returns newest first; last row is the forming candle
 
 
@@ -119,8 +121,9 @@ app.layout = html.Div(
 def update(_):
     try:
         c = candles()
+        if not c:
+            raise ValueError(f"No {ARGS.resolution} candles returned for {ARGS.symbol}")
     except Exception as e:  # keep the page alive on a transient API or network error
-        from dash import no_update
         return no_update, no_update, f"Update failed at {datetime.now(IST):%H:%M:%S} IST: {e}. Retrying..."
     # Naive IST strings; live_candle.js builds new candle keys in exactly this format.
     x = [datetime.fromtimestamp(k["time"], IST).strftime("%Y-%m-%d %H:%M:%S") for k in c]
@@ -140,11 +143,12 @@ def update(_):
     fig.update_yaxes(title_text="Vol", row=2, col=1)
 
     chg = cl[-1] - o[0]
+    pct = f"{chg / o[0] * 100:+.2f}%" if o[0] else "—"
     color = UP if chg >= 0 else DN
     header = [
         html.H2(f"{ARGS.symbol} · {ARGS.resolution} · last {ARGS.hours:g}h", style={"margin": "0", "fontWeight": 500}),
         html.Span(f"{cl[-1]:,.1f}", style={"fontSize": "28px", "fontWeight": 500}),
-        html.Span(f"{chg:+,.1f} ({chg / o[0] * 100:+.2f}%)", style={"color": color, "fontSize": "18px"}),
+        html.Span(f"{chg:+,.1f} ({pct})", style={"color": color, "fontSize": "18px"}),
         html.Span(f"H {max(h):,.1f}  L {min(l):,.1f}", style={"color": "#52514e"}),
     ]
     status = (f"Delta Exchange India (public API) · {len(c)} candles · last candle streams live over WebSocket · "

@@ -27,6 +27,7 @@ a { color: var(--muted); }
 .tf { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
 .tf button { all: unset; cursor: pointer; padding: 6px 12px; border-radius: 7px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .tf button:hover { color: var(--text); }
+.tf button:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
 .tf button.on { background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
 
 .hero { display: flex; flex-direction: column; gap: 12px; }
@@ -35,6 +36,7 @@ a { color: var(--muted); }
 .price.flash-up { color: var(--up); } .price.flash-dn { color: var(--dn); }
 .chg { display: inline-flex; gap: 6px; padding: 4px 10px; border-radius: 8px; font-weight: 500; font-size: 14px; }
 .chg.up { background: var(--up-bg); color: var(--up); } .chg.dn { background: var(--dn-bg); color: var(--dn); }
+.funding b { color: var(--text); font-weight: 500; margin-left: 4px; }
 
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 1px 3px rgba(16, 24, 40, .05); }

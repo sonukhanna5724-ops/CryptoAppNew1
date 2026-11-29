@@ -12,6 +12,7 @@ Writes a single self-contained HTML file with plotly.js embedded, so it opens of
 import argparse
 import json
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,8 +27,8 @@ IST = timezone(timedelta(hours=5, minutes=30))
 def fetch_candles(symbol: str, resolution: str, hours: int) -> list[dict]:
     end = int(time.time())
     start = end - hours * 3600
-    url = f"{BASE}/v2/history/candles?symbol={symbol}&resolution={resolution}&start={start}&end={end}"
-    req = urllib.request.Request(url, headers={"User-Agent": "CryptoApp/0.1"})
+    query = urllib.parse.urlencode(dict(symbol=symbol, resolution=resolution, start=start, end=end))
+    req = urllib.request.Request(BASE + "/v2/history/candles?" + query, headers={"User-Agent": "CryptoAppNew1/0.1"})
     with urllib.request.urlopen(req, timeout=20) as r:
         body = json.load(r)
     if not body.get("success"):
@@ -57,9 +58,10 @@ def main() -> None:
                          marker_color=["#1baf7a" if u else "#e34948" for u in up], opacity=0.5), row=2, col=1)
 
     chg = cl[-1] - o[0]
+    pct = f"{chg / o[0] * 100:+.2f}%" if o[0] else "—"
     fig.update_layout(
         title=f"{a.symbol} {a.resolution} candles, last {a.hours}h (Delta India) | last {cl[-1]:,.1f} "
-              f"({chg:+,.1f}, {chg / o[0] * 100:+.2f}%) | high {max(h):,.1f} low {min(l):,.1f}",
+              f"({chg:+,.1f}, {pct}) | high {max(h):,.1f} low {min(l):,.1f}",
         template="plotly_white", height=650, margin=dict(l=50, r=30, t=60, b=40),
         xaxis_rangeslider_visible=False, hovermode="x unified",
     )
