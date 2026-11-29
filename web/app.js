@@ -37,6 +37,37 @@
   const volume = chart.addHistogramSeries({ priceScaleId: "", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
   volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 
+  let quantSignals = [], drawnQuantId = null, quantLevels = [];
+
+  function showQuantMarkers() {
+    const visibleTimes = new Set(bars.map((bar) => bar.time));
+    const markers = new Map();
+    for (const signal of quantSignals) {
+      if (signal.symbol !== SYMBOL || signal.mode !== "SHADOW") continue;
+      const time = Math.floor(signal.predicted / SEC[res]) * SEC[res] + IST;
+      if (!visibleTimes.has(time) || markers.has(time)) continue;
+      markers.set(time, { time, position: signal.direction === "long" ? "belowBar" : "aboveBar",
+        color: "#446285", shape: "circle", text: signal.outcome ? "Shadow · " + signal.outcome : "Shadow" });
+    }
+    candles.setMarkers([...markers.values()].sort((a, b) => a.time - b.time));
+  }
+
+  document.addEventListener("quant-chart-update", ({ detail }) => {
+    if (!Array.isArray(detail?.signals)) return;
+    quantSignals = detail.signals;
+    showQuantMarkers();
+    const selected = quantSignals.find((signal) => signal.id === detail.selected && signal.symbol === SYMBOL);
+    if ((selected?.id ?? null) === drawnQuantId) return;
+    quantLevels.forEach((line) => candles.removePriceLine(line));
+    drawnQuantId = selected?.id ?? null;
+    quantLevels = selected ? [
+      ["Shadow entry", selected.entry, "#446285"], ["Shadow target", selected.target, css("--up")],
+      ["Shadow stop", selected.stop, css("--dn")],
+    ].filter(([, price]) => Number.isFinite(price)).map(([title, price, color]) => candles.createPriceLine({
+      title, price, color, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true,
+    })) : [];
+  });
+
   function applyTheme() {
     const up = css("--up"), dn = css("--dn");
     chart.applyOptions({ layout: { textColor: css("--muted") }, grid: { vertLines: { color: css("--grid") }, horzLines: { color: css("--grid") } } });
@@ -61,12 +92,14 @@
   // History (REST)
   async function loadHistory(fit) {
     const end = Math.floor((Date.now() - skewMs) / 1000), start = end - WINDOW[res] * 3600;
-    const r = await fetch(`${REST}/v2/history/candles?symbol=${SYMBOL}&resolution=${res}&start=${start}&end=${end}`);
+    const params = new URLSearchParams({ symbol: SYMBOL, resolution: res, start, end });
+    const r = await fetch(`${REST}/v2/history/candles?${params}`);
     const j = await r.json();
     if (!j.success) throw new Error(JSON.stringify(j.error));
     const rows = j.result.sort((a, b) => a.time - b.time);
     bars = rows.map(toBar); vols = rows.map(toVol);
     candles.setData(bars); volume.setData(vols.map(withVolColor));
+    showQuantMarkers();
     if (fit) userMoved = false;
     if (!userMoved) chart.timeScale().fitContent();
     showLegend(bars[bars.length - 1], vols[vols.length - 1]);
@@ -88,6 +121,7 @@
       const keep = Math.round(WINDOW[res] * 3600 / SEC[res]);
       while (bars.length > keep) { bars.shift(); vols.shift(); }
       candles.setData(bars); volume.setData(vols.map(withVolColor));
+      showQuantMarkers();
       if (!userMoved) chart.timeScale().fitContent();
     }
     if (!hovering) showLegend(bar, vol);

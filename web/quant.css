@@ -1,0 +1,28 @@
+.quant { max-width: 2200px; margin: 0 auto; padding: 8px 20px 32px; display: grid; gap: 12px; }
+.quant-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.quant-top h2, .quant-top p, .quant-card h3 { margin: 0; }
+.quant-top h2 { font-size: 24px; }
+.quant-card { padding: 16px; min-width: 0; }
+.quant-card h3 { font-size: 17px; }
+.quant-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; margin: 12px 0; }
+.quant-metrics div { background: var(--panel-2); border-radius: 8px; padding: 8px; min-width: 0; }
+.quant-metrics dt { color: var(--muted); font-size: 12px; }
+.quant-metrics dd { margin: 1px 0 0; overflow-wrap: anywhere; }
+.quant-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 9px; }
+.quant-controls label { display: grid; color: var(--muted); gap: 3px; }
+.quant input, .quant select, .quant button { font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+.quant button { cursor: pointer; }
+.quant input[type=number] { width: 92px; }
+.quant-table { overflow-x: auto; }
+.quant table { width: 100%; border-collapse: collapse; white-space: nowrap; text-align: left; }
+.quant td, .quant th { padding: 7px 8px; border-bottom: 1px solid var(--line); }
+.quant th { font-size: 12px; color: var(--muted); }
+.quant-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.quant details { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.quant summary { cursor: pointer; }
+.quant [role=img] { display: block; width: 100%; height: 145px; background: var(--panel-2); border-radius: 6px; }
+.quant [hidden] { display: none; }
+@media (max-width: 760px) {
+  .quant { padding-inline: 12px; }
+  .quant-grid { grid-template-columns: 1fr; }
+}

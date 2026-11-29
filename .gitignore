@@ -31,3 +31,6 @@ charts/output/
 
 # Local link for Claude Code -> .agents/skills (real skills live in .agents/skills)
 .claude/skills
+
+# Local quant data and artifacts
+.quant-data/

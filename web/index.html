@@ -15,6 +15,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="quant.css">
 </head>
 <body>
 <main class="app">
@@ -42,15 +43,64 @@
       <span class="lg-time" id="lgTime"></span>
       <span>O <b id="lgO">—</b></span><span>H <b id="lgH">—</b></span><span>L <b id="lgL">—</b></span><span>C <b id="lgC">—</b></span>
       <span class="lg-vol">V <b id="lgV">—</b></span>
-    </div>    <div id="chart"></div>
+    </div>
+    <div id="chart"></div>
+    <div id="quantChartNote" class="muted small" aria-live="polite"></div>
   </section>
 
   <footer class="foot muted small">
+    <a href="#quant-signals">Quant AI Signals</a>
     <span id="foot">Last 6h of 5m candles · live over WebSocket</span>
-    <span>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts™ · Data: Delta Exchange (public API)</span>
+    <span>TradingView Lightweight Charts™ © 2023 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView, Inc.</a> · Data: Delta Exchange (public API)</span>
   </footer>
 </main>
-<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<section id="quant-signals" class="quant" aria-labelledby="quantTitle">
+  <header class="quant-top">
+    <div><h2 id="quantTitle">Quant AI Signals</h2>
+      <p class="muted">BTCUSD research · Shadow predictions · Virtual trading only</p></div>
+    <a href="#chart">Back to chart</a>
+  </header>
+  <section class="card quant-card" aria-labelledby="quantOverview">
+    <h3 id="quantOverview">Engine overview</h3>
+    <p id="quantStatus" role="status">Checking the Quant AI backend…</p>
+    <dl class="quant-metrics" id="quantMetrics"></dl>
+  </section>
+  <section class="card quant-card" aria-labelledby="quantScan">
+    <h3 id="quantScan">Signal scanner</h3>
+    <div class="quant-controls">
+      <label>Market <select id="quantSymbol"><option>BTCUSD</option></select></label>
+      <label>Find a market <input id="quantSearch" type="search" maxlength="80" placeholder="Symbol or name"></label>
+      <label>Horizon <select id="quantHorizon"><option value="">All</option><option value="5">5 minutes</option><option value="15">15 minutes</option></select></label>
+      <label>Candidate <select id="quantDirection"><option value="">Both</option><option value="long">Long</option><option value="short">Short</option></select></label>
+      <label>Min. target % <input id="quantMinimum" type="number" min="0" max="100" value="0"></label>
+      <label>Sort <select id="quantSort"><option value="predicted">Newest</option><option value="ev">Expected value</option><option value="p_target">Target probability</option></select></label>
+    </div>
+    <p id="quantScannerStatus" class="muted">There are no validated signals.</p>
+    <div class="quant-table" tabindex="0" aria-label="Shadow predictions">
+      <table><thead><tr><th>Market</th><th>Signal</th><th>Candidate</th><th>Horizon</th><th>Target first</th><th>Stop first</th><th>Neither</th><th>Net EV</th><th>Reward / risk</th><th>Regime</th><th>Entry</th><th>Target</th><th>Stop</th><th>Age</th><th>Outcome</th></tr></thead>
+      <tbody id="quantRows"></tbody></table>
+    </div>
+    <p id="quantSelection" class="muted"></p>
+    <button type="button" id="quantClear" hidden>Clear chart levels</button>
+  </section>
+  <div class="quant-grid">
+    <section class="card quant-card" aria-labelledby="quantModelsTitle">
+      <h3 id="quantModelsTitle">Model evolution</h3>
+      <p id="quantPolicy" class="muted"></p>
+      <div id="quantModels"></div>
+      <div id="quantForward"></div>
+      <div id="quantTraining"></div>
+    </section>
+    <section class="card quant-card" aria-labelledby="quantPaperTitle">
+      <h3 id="quantPaperTitle">Paper trading</h3>
+      <dl class="quant-metrics" id="quantPaper"></dl>
+      <div id="quantEquity"></div>
+      <div id="quantPositions"></div>
+    </section>
+  </div>
+</section>
+<script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script src="app.js"></script>
+<script src="quant.js" defer></script>
 </body>
 </html>
