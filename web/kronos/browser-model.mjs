@@ -9,8 +9,43 @@ async function fetchAsset(name, signal) {
   return response;
 }
 
+export async function readPart(part, signal, progress) {
+  const timeout = new AbortController();
+  const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+  let timer, reader;
+  let offset = 0;
+  const wait = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => timeout.abort(new Error("Kronos download stalled. Resume scanner to retry.")), 45000);
+  };
+  try {
+    wait();
+    const response = await fetchAsset(part.file, combined);
+    const bytes = new Uint8Array(part.size);
+    reader = response.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (offset + value.byteLength > bytes.length) throw new Error("Kronos asset has an unexpected size.");
+      bytes.set(value, offset);
+      offset += value.byteLength;
+      progress(offset);
+      wait();
+    }
+    if (offset !== bytes.length) throw new Error("Kronos model download was incomplete. Resume scanner to retry.");
+    return bytes;
+  } catch (error) {
+    combined.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    await reader?.cancel().catch(() => {});
+  }
+}
+
 export async function loadModel(progress, signal) {
-  const response = await fetchAsset("manifest.json", signal);
+  const limit = AbortSignal.timeout(45000);
+  const response = await fetchAsset("manifest.json", signal ? AbortSignal.any([signal, limit]) : limit);
   const manifest = await response.json();
   if (manifest.version !== prefix) throw new Error("Unexpected Kronos checkpoint version.");
   const runtime = new URL("ort.wasm.min.mjs", assets);
@@ -19,6 +54,7 @@ export async function loadModel(progress, signal) {
   ort.env.wasm.wasmPaths = assets.href;
   const total = names.flatMap((name) => manifest.graphs[name]).reduce((sum, part) => sum + part.size, 0);
   let downloaded = 0;
+  progress(downloaded, total);
   const models = {};
   try {
     for (const name of names) {
@@ -27,11 +63,11 @@ export async function loadModel(progress, signal) {
       let offset = 0;
       for (const part of parts) {
         if (!new RegExp("^" + name + "\\.[0-9]+\\.bin$").test(part.file)) throw new Error("Unexpected model asset name.");
-        const content = await (await fetchAsset(part.file, signal)).arrayBuffer();
+        const content = await readPart(part, signal, (received) => progress(downloaded + received, total));
         const digest = await crypto.subtle.digest("SHA-256", content);
         const hex = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join("");
         if (hex !== part.sha256 || content.byteLength !== part.size) throw new Error("Kronos asset failed integrity verification.");
-        bytes.set(new Uint8Array(content), offset);
+        bytes.set(content, offset);
         offset += content.byteLength;
         downloaded += content.byteLength;
         progress(downloaded, total);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { features, stamp, sample, randomFor } from "../web/kronos/browser-model.mjs";
+import { features, stamp, sample, randomFor, readPart } from "../web/kronos/browser-model.mjs";
 import { contiguous, summarize, validated } from "../web/kronos/browser-research.mjs";
 
 function bar(time, close = 100) {
@@ -38,4 +38,19 @@ test("terminal return distribution preserves flat mass and never manufactures a 
   assert.equal(result.forecast.length, 2);
   assert.ok(result.forecast[1].q90 > result.forecast[1].q10);
   assert.throws(() => summarize([[[0, 1, 1, 1], [1, 1, 1, 1]]], 100, 120, 60), /invalid sampled price/);
+});
+
+test("the download reports progress within a model chunk and rejects a short transfer", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(1, 2));
+      controller.enqueue(Uint8Array.of(3));
+      controller.close();
+    },
+  })));
+  const observed = [];
+  const content = await readPart({ file: "first.0.bin", size: 3 }, undefined, (bytes) => observed.push(bytes));
+  assert.deepEqual([...content], [1, 2, 3]);
+  assert.deepEqual(observed, [2, 3]);
+  await assert.rejects(readPart({ file: "first.0.bin", size: 4 }, undefined, () => {}), /incomplete/);
 });

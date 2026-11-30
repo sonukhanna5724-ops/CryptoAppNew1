@@ -233,7 +233,9 @@ async function refresh() {
     data = snapshot;
     options("frame", data.frames, String);
     options("horizon", data.horizons, (n) => n + (n === 1 ? " candle" : " candles"));
-    $("service").textContent = (stateLabels[data.state] ?? data.state) + (data.error ? " · " + data.error : "");
+    const source = browser ? "Browser" : "Backend";
+    $("service").textContent = (data.state === "ready" ? source + " scanner · Kronos-small" : stateLabels[data.state] ?? data.state) +
+      (data.error ? " · " + data.error : "");
     if (browser) renderBrowser(data);
     renderMarkets();
     void loadDetail();
@@ -264,13 +266,14 @@ $("toggleScanner").addEventListener("click", async () => {
   wanted = !wanted;
   toggleBusy = true;
   $("toggleScanner").disabled = true;
-  try { await setBrowserRun(wanted && !document.hidden); }
+  try { await setBrowserRun(wanted); }
   finally { toggleBusy = false; $("toggleScanner").disabled = false; }
   void refresh();
 });
-document.addEventListener("visibilitychange", () => { void setBrowserRun(wanted && !document.hidden).then(refresh); });
+// The worker can keep scanning when the document is hidden. Chromium controls background suspension.
+document.addEventListener("visibilitychange", refresh);
 window.addEventListener("pagehide", () => { void setBrowserRun(false); });
-window.addEventListener("pageshow", ({ persisted }) => { if (persisted) void setBrowserRun(wanted && !document.hidden).then(refresh); });
+window.addEventListener("pageshow", ({ persisted }) => { if (persisted) void setBrowserRun(wanted).then(refresh); });
 try { await chooseRuntime(); }
 catch (error) { $("service").textContent = error.message; }
 setInterval(refresh, 3000);

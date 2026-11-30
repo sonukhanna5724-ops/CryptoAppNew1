@@ -49,6 +49,7 @@ class KronosBrowserTest(unittest.TestCase):
         self.page.get_by_role("button", name="Algo Trading", exact=True).click()
         expect(self.page.get_by_role("heading", name="EMA 7-12-30 Crossover")).to_be_visible()
         self.page.get_by_role("link", name="Kronos AI Scanner").click()
+        expect(self.page.locator("#service")).to_contain_text("Backend scanner")
         expect(self.page.locator("#markets")).to_contain_text("75.00% samples")
         expect(self.page.locator("#markets")).to_contain_text("NO TRADE")
         self.page.get_by_role("button", name="BTCUSD", exact=True).click()
@@ -73,3 +74,33 @@ class KronosBrowserTest(unittest.TestCase):
         expect(self.page.locator("#service")).to_contain_text("Browser scanner ready to start")
         expect(self.page.locator("#markets tr")).to_have_count(0)
         self.assertEqual(self.errors, [])
+
+    def test_changing_tab_visibility_does_not_pause_a_running_worker(self):
+        self.page.add_init_script("""
+            window.workerCalls = [];
+            window.simulatedHidden = false;
+            Object.defineProperty(document, 'hidden', {get: () => window.simulatedHidden});
+            window.Worker = class extends EventTarget {
+                postMessage({id, method}) {
+                    workerCalls.push(method);
+                    const state = workerCalls.includes('start') ? 'ready' : 'idle';
+                    const value = {state, frames: ['5m'], frame: '5m', horizons: [3], horizon: 3, markets: []};
+                    queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {data: {id, value}})));
+                }
+            };
+        """)
+        self.page.goto(BASE + "/kronos/?runtime=browser")
+        self.page.get_by_role("button", name="Start scanner").click()
+        expect(self.page.get_by_role("button", name="Pause scanner")).to_be_visible()
+        self.page.evaluate("""() => {
+            window.simulatedHidden = true;
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        self.assertNotIn("pause", self.page.evaluate("window.workerCalls"))
+        self.page.evaluate("""() => {
+            window.simulatedHidden = false;
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        self.assertEqual(self.page.evaluate("window.workerCalls.filter(call => call === 'start').length"), 1)
+        self.page.get_by_role("button", name="Pause scanner").click()
+        self.assertIn("pause", self.page.evaluate("window.workerCalls"))
