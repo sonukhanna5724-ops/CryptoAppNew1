@@ -34,3 +34,6 @@ charts/output/
 
 # Local Stochastic Quant AI runtime
 .stochastic-data/
+
+# Local Kronos Scanner database and weight cache
+.kronos-data/

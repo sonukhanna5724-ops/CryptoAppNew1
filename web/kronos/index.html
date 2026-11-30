@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101722">
+<title>Kronos AI Scanner · CryptoAppNew1</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="../vendor/lightweight-charts.standalone.production.js"></script>
+<script type="module" src="app.mjs"></script>
+</head>
+<body>
+<nav aria-label="Terminal workspace"><a href="../">Trading terminal</a><span aria-current="page">Kronos AI Scanner</span></nav>
+<main>
+  <header class="heading">
+    <div><h1>Kronos AI Scanner</h1><p>Delta Exchange India perpetual futures</p></div>
+    <p id="service" role="status">Connecting to the Kronos service…</p>
+  </header>
+  <section aria-labelledby="scannerTitle">
+    <header class="section-head">
+      <h2 id="scannerTitle">Market scanner</h2>
+      <div class="controls">
+        <label>Search <input id="search" type="search" placeholder="Symbol" autocomplete="off"></label>
+        <label>Timeframe <select id="frame" disabled></select></label>
+        <label>Holding period <select id="horizon" disabled></select></label>
+        <label>Rank by <select id="sort"><option value="rank">Risk-adjusted score</option><option value="liquidity">24h turnover</option><option value="return">Expected return</option><option value="symbol">Symbol</option></select></label>
+      </div>
+    </header>
+    <p id="scanStatus" role="status"></p>
+    <p class="muted">Probabilities appear after walk-forward calibration passes. Positive and negative sample frequencies describe the model paths. A one-candle delay precedes the paper holding period.</p>
+    <div class="scroll" tabindex="0" aria-label="Perpetual market forecasts">
+      <table>
+        <thead><tr><th>Symbol</th><th>Timeframe</th><th>Market price</th><th>Forecast price</th><th>Expected return</th><th>Bullish probability</th><th>Bearish probability</th><th>Risk score</th><th>Signal</th><th>Status</th></tr></thead>
+        <tbody id="markets"></tbody>
+      </table>
+    </div>
+    <button type="button" id="more" hidden>Show more markets</button>
+  </section>
+  <section id="detail" aria-labelledby="marketTitle" hidden>
+    <header class="section-head">
+      <div><h2 id="marketTitle"></h2><p id="marketStatus" role="status"></p></div>
+      <a id="chartLink" href="../">Open live chart</a>
+    </header>
+    <dl id="metrics"></dl>
+    <div id="chartPanel" hidden>
+      <div class="legend"><span>Historical OHLC</span><span>Median forecast OHLC</span><span>10th–90th close quantiles</span></div>
+      <div id="chart" aria-label="Historical and forecast candlestick chart"></div>
+    </div>
+    <details>
+      <summary>Signal journal</summary>
+      <div class="scroll" tabindex="0" aria-label="Recent prediction outcomes">
+        <table><thead><tr><th>Generated (IST)</th><th>Forecast close (IST)</th><th>Model</th><th>Decision</th><th>Forecast close</th><th>Actual close</th><th>Actual return</th><th>Paper return</th><th>Outcome</th></tr></thead><tbody id="journal"></tbody></table>
+      </div>
+    </details>
+    <details>
+      <summary>Walk-forward evaluation</summary>
+      <p id="evaluationStatus"></p>
+      <div class="scroll" tabindex="0" aria-label="Held-out evaluation metrics">
+        <table id="evaluationTable" hidden>
+          <thead><tr><th>Forecast</th><th>Accuracy</th><th>Brier</th><th>Log loss</th><th>Calibration error</th><th>Net return</th><th>Drawdown</th><th>Annualized Sharpe</th><th>Profit factor</th></tr></thead>
+          <tbody id="evaluation"></tbody>
+        </table>
+      </div>
+    </details>
+  </section>
+</main>
+</body>
+</html>
