@@ -21,6 +21,10 @@
     </div>
     <p id="service" class="connection" role="status">Connecting to the research service…</p>
   </header>
+  <div id="browserControls" class="controls runtime" hidden>
+    <button type="button" id="scanToggle">Pause scanner</button>
+    <p id="runtimeNotice" class="subtle">Keep this tab visible to scan. Journal and model history are saved in this browser.</p>
+  </div>
   <dl id="overview" class="metrics"></dl>
   <section class="panel" aria-labelledby="scanner">
     <header class="section-heading">
@@ -74,6 +78,7 @@
       <summary>Prediction journal</summary>
       <p class="subtle">Decisions are recorded first. Realized outcomes are added after the observation window closes.</p>
       <a id="journalApi" href="../api/stochastic/journal">Open journal data</a>
+      <button type="button" id="journalDownload" hidden>Export latest 500 decisions for this market</button>
       <div class="scroll" tabindex="0" aria-label="Recent decisions">
         <table><thead><tr><th>Issued (IST)</th><th>Horizon</th><th>Decision</th><th>Reason</th><th>Outcome</th><th>Brier error</th><th>Hypothetical long / short</th></tr></thead>
         <tbody id="journalRows"></tbody></table>

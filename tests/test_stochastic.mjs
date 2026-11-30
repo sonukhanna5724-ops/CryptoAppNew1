@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { config } from "../stochastic/config.mjs";
-import { Engine, presentation } from "../stochastic/engine.mjs";
-import { PublicFeed, depth, screen, seconds, ticker } from "../stochastic/exchange.mjs";
-import { HORIZONS, WINDOW, barriers, expected, features, outcome } from "../stochastic/features.mjs";
-import { evaluateMarket, resolveDecision } from "../stochastic/forecast.mjs";
-import { bootstrap, calibrate, fit, independent, offlineGates, predict, samples, scores, shadowGate, split, train } from "../stochastic/learning.mjs";
-import { YEAR, annualize, compareVolatility, gaussian, gbm, garch, innovationTest, ito, logReturns, mean, random, simulate, variance, volatility } from "../stochastic/math.mjs";
+import { Engine, presentation } from "../web/stochastic/core/engine.mjs";
+import { PublicFeed, depth, screen, seconds, ticker } from "../web/stochastic/core/exchange.mjs";
+import { HORIZONS, WINDOW, barriers, expected, features, outcome } from "../web/stochastic/core/features.mjs";
+import { evaluateMarket, resolveDecision } from "../web/stochastic/core/forecast.mjs";
+import { bootstrap, calibrate, fit, independent, offlineGates, predict, samples, scores, shadowGate, split, train } from "../web/stochastic/core/learning.mjs";
+import { YEAR, annualize, compareVolatility, gaussian, gbm, garch, innovationTest, ito, logReturns, mean, random, simulate, variance, volatility } from "../web/stochastic/core/math.mjs";
 import { serve } from "../stochastic/server.mjs";
 import { Store } from "../stochastic/store.mjs";
 import { run } from "../stochastic/worker.mjs";
@@ -121,8 +121,8 @@ test("regularized logit and boosted stumps produce calibrated probability triple
   }
 });
 
-test("realistic model registry payload contains independent horizon, cost, regime and calibration results", () => {
-  const artifact = train({ bars: series(2000), symbol: spec.symbol, horizon: 5, tick: spec.tick,
+test("realistic model registry payload contains independent horizon, cost, regime and calibration results", async () => {
+  const artifact = await train({ bars: series(2000), symbol: spec.symbol, horizon: 5, tick: spec.tick,
     levelsConfig: { stop: 1, target: 1.5 }, cost: .0015, interval: 0, settlementRates: {} });
   assert.ok(artifact.models);
   assert.match(artifact.dataset, /^[a-f0-9]{64}$/);
@@ -131,8 +131,8 @@ test("realistic model registry payload contains independent horizon, cost, regim
   assert.ok(Object.keys(artifact.validation.short.regime).length);
   assert.ok(Number.isFinite(artifact.paper.net));
   assert.equal(offlineGates({}), false);
-  assert.equal(train({ bars: series(2000), symbol: spec.symbol, horizon: 5, tick: spec.tick,
-    levelsConfig: { stop: 1, target: 1.5 }, cost: .0015, previousCutoff: epoch + 4000 * 60 }).models, undefined);
+  assert.equal((await train({ bars: series(2000), symbol: spec.symbol, horizon: 5, tick: spec.tick,
+    levelsConfig: { stop: 1, target: 1.5 }, cost: .0015, previousCutoff: epoch + 4000 * 60 })).models, undefined);
 });
 
 test("bootstrap promotion requires multiplicity-aware paired validation", () => {

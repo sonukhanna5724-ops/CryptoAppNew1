@@ -1,3 +1,5 @@
+import { browserClient } from "./browser-client.mjs";
+
 const $ = (id) => document.getElementById(id);
 const api = new URL("../api/stochastic/", location.href);
 const n = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 6 });
@@ -16,14 +18,53 @@ const tag = (type, text, css) => {
 let synced = null;
 const dt = () => synced ? synced.now + (performance.now() - synced.at) / 1000 : Date.now() / 1000;
 let data = null, detail = null, selected = null, limit = 45, detailRequest;
-let pending = false;
+let pending = false, browser = null, userPaused = false;
+let controlCount = 0;
 
-async function get(path, symbol, signal) {
+async function fetchApi(path, symbol, signal) {
   const url = new URL(path, api);
   if (symbol) url.searchParams.set("symbol", symbol);
   const response = await fetch(url, { cache: "no-store", signal });
   if (!response.ok) throw new Error("Research service returned " + response.status);
   return response.json();
+}
+
+async function connectRuntime() {
+  const forced = new URL(location.href).searchParams.get("runtime");
+  if (forced !== "browser") {
+    try {
+      const status = await fetchApi("status", null, AbortSignal.timeout(3000));
+      if (typeof status.now === "number" && typeof status.policy === "string") return;
+    } catch (error) {
+      if (forced === "server") return;
+    }
+  }
+  browser = browserClient();
+  $("browserControls").hidden = false;
+  $("journalApi").hidden = true;
+  $("journalDownload").hidden = false;
+  await setScanning(!document.hidden);
+}
+
+async function setScanning(active) {
+  if (!browser) return;
+  controlCount++;
+  $("scanToggle").disabled = true;
+  try {
+    const status = await browser.call(active ? "resume" : "pause");
+    $("service").textContent = status.state + " · " + status.feed;
+    if (active && !status.enabled && !document.hidden) userPaused = true;
+  } catch (error) {
+    $("runtimeNotice").textContent = error.message;
+  } finally {
+    controlCount--;
+    $("scanToggle").disabled = controlCount > 0;
+    $("scanToggle").textContent = userPaused ? "Resume scanner" : "Pause scanner";
+  }
+}
+
+async function get(path, symbol, signal) {
+  return browser ? browser.call(path, symbol, signal) : fetchApi(path, symbol, signal);
 }
 
 function cards(id, pairs) {
@@ -78,6 +119,7 @@ function renderMarkets() {
   $("marketStatus").textContent = `${values.length} markets · ${values.filter(({ signal }) => ["LONG", "SHORT"].includes(signal?.decision)).length} active validated signals`;
   $("more").hidden = values.length <= limit;
   $("service").textContent = status.state + " · " + status.feed;
+  if (status.storageError) $("runtimeNotice").textContent = status.storageError;
   cards("overview", [["Catalog", status.catalogSize ?? markets.length], ["Initial screens passed", status.eligible ?? "—"],
     ["Turnover floor (24h)", money(status.threshold)], ["Decision policy", status.policy],
     ["Promotion", status.autoPromotion ? "Gated automation enabled" : "Research mode · promotion disabled"],
@@ -244,8 +286,9 @@ async function refresh() {
     data = null;
     $("marketRows").replaceChildren();
     $("overview").replaceChildren();
-    $("service").textContent = "Research backend unavailable";
-    $("marketStatus").textContent = "Start the Stochastic Quant AI service to scan Delta India markets.";
+    $("service").textContent = browser ? "Browser research unavailable" : "Research backend unavailable";
+    $("marketStatus").textContent = browser ? "Check browser storage and reload to retry." :
+      "Start the Stochastic Quant AI service to scan Delta India markets.";
     if (selected) $("detailStatus").textContent = "Disconnected · last displayed research may be stale";
   } finally { pending = false; }
 }
@@ -253,6 +296,36 @@ async function refresh() {
 for (const id of ["search", "sort", "scanHorizon"]) $(id).addEventListener("input", () => { limit = 45; renderMarkets(); });
 for (const id of ["detailHorizon", "side"]) $(id).addEventListener("change", renderDetail);
 $("more").addEventListener("click", () => { limit += 45; renderMarkets(); });
-document.addEventListener("visibilitychange", refresh);
-refresh();
-setInterval(refresh, 15_000);
+$("scanToggle").addEventListener("click", async () => {
+  if (controlCount) return;
+  userPaused = !userPaused;
+  await setScanning(!userPaused && !document.hidden);
+  void refresh();
+});
+$("journalDownload").addEventListener("click", async () => {
+  if (!selected || !browser) return;
+  try {
+    const snapshot = await browser.call("journal", selected);
+    const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" }));
+    const anchor = tag("a");
+    anchor.href = url;
+    anchor.download = selected + "-stochastic-journal.json";
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { $("detailStatus").textContent = error.message; }
+});
+document.addEventListener("visibilitychange", async () => {
+  if (browser) await setScanning(!userPaused && !document.hidden);
+  if (!document.hidden) void refresh();
+});
+window.addEventListener("pagehide", () => { if (browser) void browser.call("pause").catch(() => {}); });
+window.addEventListener("pageshow", ({ persisted }) => {
+  if (persisted && browser) void setScanning(!userPaused && !document.hidden).then(refresh);
+});
+try { await connectRuntime(); }
+catch (error) {
+  $("service").textContent = "Browser research unavailable";
+  $("marketStatus").textContent = error.message;
+}
+void refresh();
+setInterval(refresh, browser ? 5000 : 15000);

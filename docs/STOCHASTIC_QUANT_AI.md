@@ -1,8 +1,18 @@
 # Stochastic Quant AI
 
-Stochastic Quant AI is a separate research workspace in CryptoAppNew1. It shares the public Delta Exchange REST reader and terminal navigation. The chart, chart WebSocket and the browser EMA paper strategy keep their existing execution paths. The signal service has read-only HTTP routes and public market-data connections.
+Stochastic Quant AI is a separate research workspace in CryptoAppNew1. It shares the public Delta Exchange REST reader and terminal navigation. The chart, chart WebSocket and the browser EMA paper strategy keep their existing execution paths.
 
-## Run
+## Run in the terminal tab
+
+Open the existing private HTTPS terminal and select **Stochastic Quant AI**. A dedicated Web Worker scans the Delta India perpetual and futures catalog, rotates two eligible markets through deeper analysis per scan, and runs the same mathematics and candidate model training used by the optional Node service. The scan waits 90 seconds after each completed cycle. The worker has a separate read-only trade feed. It needs a current browser with Web Workers, Web Locks, Web Crypto and IndexedDB.
+
+Keep the Stochastic Quant AI page visible. Hiding, leaving or suspending the page interrupts collection. Returning to it resumes collection unless you paused it. Only one browser tab on the same origin writes to the journal. The scanner rechecks current quotes and reconciles available candles after it resumes. A market can have no current forecast while it waits for its next turn, lacks sufficient contiguous data or fails screening.
+
+Prices, model artifacts, predictions and outcomes are stored locally in IndexedDB. The worker keeps a rolling 30-day raw history window and a separate decision journal. Under the selected market's **Prediction journal**, use **Export recent journal** to save its latest 500 records and their outcomes as JSON. Clearing site data removes the local research. The journal is specific to this browser profile and terminal URL. Long interruptions limit the forward evidence the scanner can collect. Browser deployments keep candidate models in research or shadow evaluation. All decisions remain **NO TRADE**, and the dashboard labels Monte Carlo outputs as simulations.
+
+For local static testing on a computer, run `python3 -m http.server 8060 --bind 127.0.0.1 --directory web` and open `http://127.0.0.1:8060/stochastic/` on that computer. Use HTTPS for a tablet accessing the terminal over a network. A static release uses the browser worker when a research service is unavailable. Use `?runtime=browser` to exercise it while running the optional local service.
+
+## Run the optional persistent Node service
 
 Use Node.js 24 or newer. The service uses built-in HTTP, WebSocket, worker threads and SQLite. It has no third-party package install or exchange credentials.
 
@@ -12,7 +22,7 @@ node stochastic/server.mjs
 
 Open `http://127.0.0.1:8071/` on the computer running the service and select **Stochastic Quant AI**. The dashboard also opens at `/stochastic/`. The scanner starts with the service. Restart it after changing settings and send SIGINT or SIGTERM to stop it cleanly. The backend runs independently of open browser tabs.
 
-On Codex Cloud, the usual command is `node --use-env-proxy --use-system-ca stochastic/server.mjs` so Node uses the environment’s configured proxy and trust store. A Cloud-local URL needs a Cloud desktop or an authenticated HTTP preview. The owner-only static terminal does not have the persistent runtime required by this service. For persistent private hosting, run one scanner per database, use a private reverse proxy with authentication, and mount durable storage. The service listens on loopback by default. It has no built-in account authentication.
+On Codex Cloud, use `node --use-env-proxy --use-system-ca stochastic/server.mjs` so Node uses the environment’s configured proxy and trust store. A Cloud-local URL needs a Cloud desktop or an authenticated HTTP preview. For persistent private hosting, run one scanner per database, use a private reverse proxy with authentication, and mount durable storage. The service listens on loopback by default. It has no built-in account authentication.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -65,7 +75,9 @@ Scheduled worker jobs collect new history, retrain eligible pairs, and preserve 
 
 ## Persistence and interfaces
 
-SQLite schema v1 uses WAL with tables for markets, quotes, trades, OHLCV, funding-rate observations, training attempts, artifacts, transitions, predictions and outcomes. A market/horizon/feature-minute uniqueness condition prevents repeated decisions. Database triggers reject changes or deletion of immutable predictions, outcomes and artifacts. Outcomes are appended after resolution. Screened rows retain reasons without invented probability fields. Outcomes unresolved after three days are marked as unavailable. Quotes and raw trade retention follow the configured number of history days. Candles and model audit records remain durable. Back up with SQLite's supported backup mechanism or stop the runtime before copying its database files.
+The browser uses IndexedDB schema v1 for scanner state, per-market model metadata, raw candles, rates and trade samples, predictions and outcomes. Predictions use a symbol, horizon and feature-minute identity. The worker inserts prediction and outcome records in atomic checkpoints and checks SHA-256 model hashes before loading artifacts. Repeated identical market rejections can share one record within a 15-minute window. Market summaries and model journals are loaded on demand.
+
+The optional Node service uses SQLite schema v1 with WAL and tables for markets, quotes, trades, OHLCV, funding-rate observations, training attempts, artifacts, transitions, predictions and outcomes. A market/horizon/feature-minute uniqueness condition prevents repeated decisions. Database triggers reject changes or deletion of immutable predictions, outcomes and artifacts. Outcomes are appended after resolution. Screened rows retain reasons without invented probability fields. Outcomes unresolved after three days are marked as unavailable. Quotes and raw trade retention follow the configured number of history days. Candles and model audit records remain durable. Back up with SQLite's supported backup mechanism or stop the runtime before copying its database files.
 
 - `GET /api/stochastic/status` returns scan status and promotion policy.
 - `GET /api/stochastic/markets` returns market scan rows and current forecasts without bulky paths.

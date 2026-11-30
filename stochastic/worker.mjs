@@ -1,13 +1,9 @@
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
-import { evaluateMarket } from "./forecast.mjs";
-import { shadowGate, train } from "./learning.mjs";
-
-const methods = { forecast: evaluateMarket, train, gate: ({ evidence, comparisons, id, hasActive }) =>
-  shadowGate(evidence, comparisons, id, hasActive) };
+import { runJob } from "../web/stochastic/core/jobs.mjs";
 
 if (!isMainThread) {
-  parentPort.on("message", ({ job, input }) => {
-    try { parentPort.postMessage({ result: methods[job](input) }); }
+  parentPort.on("message", async ({ job, input }) => {
+    try { parentPort.postMessage({ result: await runJob(job, input) }); }
     catch (error) { parentPort.postMessage({ error: error.message }); }
   });
 }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { HORIZONS, VERSION } from "./features.mjs";
+import { HORIZONS, VERSION } from "../web/stochastic/core/features.mjs";
 
 const parse = (value) => JSON.parse(value);
 const stringify = (value) => JSON.stringify(value);

@@ -1,7 +1,10 @@
 """Browser checks for the additive Stochastic Quant AI workspace."""
+import json
+import math
 import os
 import time
 import unittest
+from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -67,6 +70,70 @@ class StochasticWorkspaceTest(unittest.TestCase):
 
     def test_missing_backend_has_no_fake_table_rows(self):
         self.page.route("**/api/stochastic/markets", lambda route: route.fulfill(status=503, json={}))
-        self.page.goto(BASE + "/stochastic/", wait_until="domcontentloaded")
+        self.page.goto(BASE + "/stochastic/?runtime=server", wait_until="domcontentloaded")
         expect(self.page.locator("#service")).to_have_text("Research backend unavailable")
         expect(self.page.locator("#marketRows tr")).to_have_count(0)
+
+    def test_browser_worker_scans_and_persists_journal_across_reload(self):
+        def price(minute):
+            return 100 + .55 * math.sin(minute / 13) + .25 * math.sin(minute / 4)
+
+        def exchange(route):
+            url = urlparse(route.request.url)
+            now = int(time.time())
+            ref = price((now - 2) // 60)
+            result = []
+            if url.path == "/v2/products":
+                result = [{"symbol": "BTCUSD", "state": "live", "contract_type": "perpetual_futures",
+                           "underlying_asset": {"symbol": "BTC"}, "tick_size": ".01",
+                           "launch_time": "2020-01-01T00:00:00Z", "contract_unit_currency": "BTC",
+                           "contract_value": ".001", "notional_type": "vanilla", "position_size_limit": 200000,
+                           "initial_margin": ".5", "taker_commission_rate": ".0005",
+                           "quoting_asset": {"symbol": "USD"}, "settling_asset": {"symbol": "USD"},
+                           "product_specs": {"rate_exchange_interval": 28800}}]
+            elif url.path == "/v2/tickers":
+                result = [{"symbol": "BTCUSD", "timestamp": now * 1_000_000, "close": ref,
+                           "quotes": {"best_bid": ref - .01, "best_ask": ref + .01},
+                           "funding_rate": 0, "turnover_usd": 2_000_000}]
+            elif url.path == "/v2/l2orderbook/BTCUSD":
+                result = {"buy": [{"price": ref - .01, "size": 20}], "sell": [{"price": ref + .01, "size": 20}]}
+            elif url.path == "/v2/history/candles":
+                args = parse_qs(url.query)
+                if args["symbol"] == ["BTCUSD"]:
+                    start, end = int(args["start"][0]), int(args["end"][0])
+                    for minute in range((start + 59) // 60, end // 60 + 1):
+                        opening, closing = price(minute), price(minute + 1)
+                        result.append({"time": minute * 60, "open": opening, "close": closing,
+                                       "high": max(opening, closing) + .05, "low": min(opening, closing) - .05,
+                                       "volume": 10 + minute % 3})
+            route.fulfill(json={"success": True, "result": result}, headers={"Access-Control-Allow-Origin": "*"})
+
+        pattern = "https://api.india.delta.exchange/v2/**"
+        self.page.unroute(pattern)
+        self.context.route(pattern, exchange)
+        self.page.goto(BASE + "/stochastic/?runtime=browser", wait_until="domcontentloaded")
+        expect(self.page.locator("#browserControls")).to_be_visible()
+        self.page.get_by_role("button", name="BTCUSD", exact=True).click(timeout=15000)
+        expect(self.page.locator("#forecastMetrics")).to_contain_text("Simulated target first", timeout=20000)
+        expect(self.page.locator("#forecastStatus")).to_contain_text("NO TRADE")
+        self.page.get_by_role("button", name="Pause scanner").click()
+        expect(self.page.locator("#service")).to_contain_text("Paused")
+
+        def export_journal():
+            button = self.page.locator("#journalDownload")
+            if not button.is_visible():
+                button.locator("xpath=ancestor::details/summary").click()
+            with self.page.expect_download() as waiting:
+                button.click()
+            with open(waiting.value.path(), encoding="utf-8") as downloaded:
+                return json.load(downloaded)["predictions"]
+
+        before = {row["id"] for row in export_journal() if row["data"].get("levels")}
+        self.assertGreaterEqual(len(before), 4)
+        self.page.get_by_role("button", name="Resume scanner").click()
+        expect(self.page.get_by_role("button", name="Pause scanner")).to_be_enabled()
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.get_by_role("button", name="BTCUSD", exact=True).click(timeout=15000)
+        after = [row["id"] for row in export_journal()]
+        self.assertTrue(before.issubset(after))
+        self.assertEqual(len(after), len(set(after)))

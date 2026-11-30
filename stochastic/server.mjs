@@ -4,7 +4,9 @@ import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { config } from "./config.mjs";
-import { Engine, presentation } from "./engine.mjs";
+import { Engine } from "../web/stochastic/core/engine.mjs";
+import { marketView, detailView } from "../web/stochastic/core/views.mjs";
+import { run } from "./worker.mjs";
 import { Store } from "./store.mjs";
 
 const web = fileURLToPath(new URL("../web", import.meta.url));
@@ -19,40 +21,6 @@ function json(res, code, payload, method = "GET") {
   res.end(method === "HEAD" ? undefined : JSON.stringify(payload));
 }
 
-function surfaced(row, status, store, market = null) {
-  const result = presentation(row, status.now);
-  if (!result || !["LONG", "SHORT"].includes(result.decision)) return result;
-  let reason = null;
-  if (!status.enabled || ["Stopped", "Waiting for Delta"].includes(status.state)) reason = "Research scanner unavailable";
-  else {
-    const current = market ?? store.market(row.symbol);
-    if (!current?.active || (current.scan_state.liquidity === "Rejected" && current.scan_state.at >= row.created)) {
-      reason = current?.scan_state.reason ?? "Market no longer active";
-    } else if (!row.model_id || store.active(row.symbol, row.horizon)?.model_id !== row.model_id) {
-      reason = "Model approval changed since prediction";
-    }
-  }
-  return reason ? { ...result, decision: "NO TRADE", reason, rank: null } : result;
-}
-
-function marketRows(store, status) {
-  const grouped = new Map();
-  for (const row of store.latest()) {
-    if (!grouped.has(row.symbol)) grouped.set(row.symbol, []);
-    grouped.get(row.symbol).push(surfaced(row, status, store));
-  }
-  return store.markets().filter((row) => row.active).map(({ symbol, specification, scan_state }) => {
-    const forecasts = (grouped.get(symbol) ?? []).sort((a, b) => a.horizon - b.horizon).map((row) => {
-      const { champion, challenger, quote, context, levels, volatility, simulation, ...publicData } = row;
-      return { ...publicData, targetFirst: champion?.best.p[0] ?? null, netReturn: champion?.best.ev ?? null,
-        uncertainty: simulation ? Math.max(simulation.long.convergence, simulation.short.convergence) : null };
-    });
-    const best = forecasts.filter((row) => row.rank !== null).sort((a, b) => b.rank - a.rank)[0];
-    return { symbol, asset: specification.asset, type: specification.type, scan: scan_state,
-      quote: store.latestQuote(symbol) ?? null, best: best ?? null, forecasts };
-  });
-}
-
 export function serve(store, engine, root = web) {
   return createServer(async (req, res) => {
     const method = req.method;
@@ -63,19 +31,13 @@ export function serve(store, engine, root = web) {
       if (pathname.startsWith("/api/stochastic/")) {
         const status = engine.overview();
         if (pathname === "/api/stochastic/status") return json(res, 200, status, method);
-        if (pathname === "/api/stochastic/markets") return json(res, 200, { status, markets: marketRows(store, status) }, method);
+        if (pathname === "/api/stochastic/markets") return json(res, 200, { status, markets: marketView(store, status) }, method);
         if (pathname === "/api/stochastic/detail") {
           const symbol = url.searchParams.get("symbol") ?? "";
           if (!symbolPattern.test(symbol)) return json(res, 400, { error: "Invalid market symbol" }, method);
           const market = store.market(symbol);
           if (!market) return json(res, 404, { error: "Market unavailable" }, method);
-          const rows = store.decisions(symbol);
-          const horizons = [...new Set(rows.map((row) => row.horizon))];
-          const latest = horizons.map((h) => rows.find((row) => row.horizon === h)).filter(Boolean)
-            .map((row) => ({ ...surfaced(row, status, store, market), research: row.data.research }));
-          const journal = rows.map((row) => ({ id: row.id, created: row.created, starts: row.starts, expires: row.expires, horizon: row.horizon,
-            model: row.model_id, candidate: row.candidate_id, decision: row.data.decision, reason: row.data.reason, outcome: row.outcome }));
-          return json(res, 200, { market, latest, journal, quote: store.latestQuote(symbol) ?? null, research: store.research(symbol) }, method);
+          return json(res, 200, detailView(store, status, market, store.decisions(symbol), store.research(symbol)), method);
         }
         if (pathname === "/api/stochastic/journal") {
           const symbol = url.searchParams.get("symbol") ?? "";
@@ -109,7 +71,7 @@ export function serve(store, engine, root = web) {
 export async function main() {
   const settings = config();
   const store = new Store(settings.database);
-  const engine = new Engine(settings, store);
+  const engine = new Engine(settings, store, { compute: run });
   const server = serve(store, engine);
   let ended = false;
   const shutdown = async () => {

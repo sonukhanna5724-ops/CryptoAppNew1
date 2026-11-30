@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { digest } from "./digest.mjs";
 import { HORIZONS, WINDOW, VERSION, barriers, contiguous, expected, features, outcome } from "./features.mjs";
 import { compareVolatility, innovationTest, mean, quantile, random, seedFor, variance } from "./math.mjs";
 
@@ -238,7 +238,7 @@ function reportTrades(test, models, cost, interval, settlementRates, minimumEV) 
   return { n: trades.length, net: equity, drawdown, unavailable, regimes, confidence: bootstrap(trades) };
 }
 
-export function train({ bars, symbol, horizon, tick, levelsConfig, cost, interval, settlementRates, previousCutoff = 0, minimumEV = 0 }) {
+export async function train({ bars, symbol, horizon, tick, levelsConfig, cost, interval, settlementRates, previousCutoff = 0, minimumEV = 0 }) {
   if (!HORIZONS.includes(horizon) || !(cost >= 0)) throw new Error("Unsupported training horizon or costs.");
   const all = samples(bars, horizon, tick, levelsConfig);
   if (all.length < 200) return { reason: "Insufficient contiguous labeled samples", samples: all.length };
@@ -275,7 +275,7 @@ export function train({ bars, symbol, horizon, tick, levelsConfig, cost, interva
   while (contiguousStart > Math.max(0, bars.length - 3000) &&
     bars[contiguousStart].time === bars[contiguousStart - 1].time + 60) contiguousStart--;
   const volBars = bars.slice(contiguousStart);
-  const dataset = createHash("sha256").update(JSON.stringify([VERSION, levelsConfig, symbol, horizon, bars])).digest("hex");
+  const dataset = await digest(JSON.stringify([VERSION, levelsConfig, symbol, horizon, bars]));
   return { dataset, symbol, horizon, featuresVersion: VERSION, tick, levelsConfig, minimumEV, models, validation: report, samples: all.length, testCount: outerTest.length,
     dataFrom: bars[0].time, dataThrough: bars.at(-1).time + 60,
     walkForward: { trainThrough: at(.60), calibrationThrough: holdoutStart }, volValidation: compareVolatility(volBars.slice(-1500)), innovationTest: innovationTest(volBars),

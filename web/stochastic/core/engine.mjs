@@ -2,7 +2,7 @@ import { HORIZONS, VERSION, WINDOW, features, marketFeatures } from "./features.
 import { Delta, PublicFeed, compatible, depth, derivative, relativeThreshold, screen, ticker, trade } from "./exchange.mjs";
 import { resolveDecision } from "./forecast.mjs";
 import { offlineGates, POLICY, independent, scores } from "./learning.mjs";
-import { run } from "./worker.mjs";
+import { runJob } from "./jobs.mjs";
 
 export const utc = () => Math.floor(Date.now() / 1000);
 const floor = (x) => Math.floor(x / 60) * 60;
@@ -52,7 +52,7 @@ export class Engine {
   status = { state: "Idle", feed: "Stopped", scanned: 0 };
   catalogsAt = 0;
 
-  constructor(settings, store, { delta = new Delta(), clock = utc, compute = run, feed = null } = {}) {
+  constructor(settings, store, { delta = new Delta(), clock = utc, compute = runJob, feed = null } = {}) {
     Object.assign(this, { settings, store, delta, clock, compute });
     this.feed = feed ?? new PublicFeed({
       onTrade: (trade) => {
@@ -70,7 +70,7 @@ export class Engine {
   }
 
   schedule(seconds) {
-    if (!this.controller || this.controller.signal.aborted) return;
+    if (!this.controller || this.controller.signal.aborted || this.store.failed) return;
     this.timer = setTimeout(() => {
       this.task = this.scan(this.controller.signal).catch((error) => {
         if (!this.controller?.signal.aborted) Object.assign(this.status, { state: "Waiting for Delta", error: error.message });
@@ -121,6 +121,7 @@ export class Engine {
         this.noTrade(row.symbol, anchor, observed, failure, quote);
       } else accepted.push(row);
     }
+    await store.checkpoint?.();
     const batch = accepted.sort((a, b) => a.last_processed - b.last_processed ||
       quotes.get(b.symbol).turnover - quotes.get(a.symbol).turnover || a.symbol.localeCompare(b.symbol)).slice(0, settings.batch);
     if (settings.webSocket) this.feed.watch(batch.map((row) => row.symbol));
@@ -131,6 +132,8 @@ export class Engine {
     for (const row of batch) {
       signal?.throwIfAborted();
       try {
+        await store.prepareSymbol?.(row.symbol, this.clock() - settings.historyDays * DAY);
+        signal?.throwIfAborted();
         await this.collect(row, quotes.get(row.symbol), threshold, markets.length * HORIZONS.length * 3, signal);
         processed++;
       } catch (error) {
@@ -138,6 +141,7 @@ export class Engine {
         store.scanState(row.symbol, { reason: "Delta reconciliation: " + error.message, at: this.clock(), liquidity: "Pending" }, this.clock());
         this.noTrade(row.symbol, anchor, this.clock(), "Delta reconciliation failed", quotes.get(row.symbol));
       }
+      await store.checkpoint?.();
     }
     if (this.quoteQueue.size) {
       store.recordTrades(this.quoteQueue.values());
@@ -148,10 +152,12 @@ export class Engine {
       store.prune(observed - settings.historyDays * DAY);
       store.set("lastPruned", observed);
     }
+    await store.checkpoint?.();
     Object.assign(this.status, { state: "Waiting for next scan", lastFinished: this.clock(), scanned: this.status.scanned + processed });
   }
 
   noTrade(symbol, anchor, now, reason, quote) {
+    if (this.store.repeatScreen?.(symbol, now, reason)) return;
     const starts = Math.ceil((now + 1) / 60) * 60;
     this.store.batch(() => {
       for (const horizon of HORIZONS) {
@@ -289,7 +295,7 @@ export class Engine {
         interval: spec.type === "perpetual_futures" ? spec.contract.fundingStep : 0,
         settlementRates: store.rates(symbol, since, before), previousCutoff: lastModel?.dataThrough, minimumEV: settings.minimumEV }, signal);
       if (!artifact.models) { store.attempt(symbol, horizon, before, artifact); return; }
-      const id = store.register(artifact, this.clock(), offlineGates(artifact));
+      const id = await store.register(artifact, this.clock(), offlineGates(artifact));
       store.attempt(symbol, horizon, before, { reason: "Candidate evaluated", id, samples: artifact.samples });
     } catch (error) {
       signal?.throwIfAborted();

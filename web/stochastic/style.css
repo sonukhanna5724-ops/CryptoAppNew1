@@ -38,3 +38,5 @@ details { margin-top:12px; border-top:1px solid var(--line); padding-top:9px; }
 summary { font-weight:600; }
 #modelReport { padding-top:8px; }
 @media(max-width:600px) { td button { min-height:44px; } .controls { align-items:start; } .controls label { max-width:100%; } }
+
+.runtime { margin-top:12px; align-items:center; }
