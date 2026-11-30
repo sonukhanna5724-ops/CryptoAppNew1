@@ -52,3 +52,7 @@ dd { margin: .3rem 0 0; font-variant-numeric: tabular-nums; }
 .legend span:nth-child(3) { color: #84b6ed; }
 details { border-top: 1px solid var(--line); padding-top: .65rem; margin-top: .8rem; }
 summary { padding-bottom: .45rem; }
+.browser-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin: -0.25rem 0 1rem; }
+.browser-controls button { color: var(--link); }
+.browser-controls p { margin: 0; }
+.browser-controls progress { accent-color: var(--link); width: min(12rem, 100%); }

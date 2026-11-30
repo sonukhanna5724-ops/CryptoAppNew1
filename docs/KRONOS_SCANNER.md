@@ -2,6 +2,22 @@
 
 Kronos AI Scanner is a research workspace within CryptoAppNew1. Its Python process serves the existing terminal and a read-only scanner API from the same origin. Charts, the EMA strategy and the browser-based Stochastic workspace keep their existing code and public feed connections. The scanner reads the same Delta Exchange India public feeds using REST and reconciles only completed candles.
 
+## Browser edition for the private tablet link
+
+Open **Kronos AI Scanner** and choose **Start scanner**. The first start downloads about 125 MiB of model and runtime files. Use a current Chromium browser with WebAssembly SIMD, Web Workers, Web Locks, Web Crypto and IndexedDB. Keep the scanner tab visible. The worker pauses while the page is hidden or after **Pause scanner**. It rotates one symbol at a time in the selected timeframe and holding period and prioritizes the open market's next new candle. The existing Python scanner is detected and used on terminals served with its API. Use `?runtime=browser` to check the browser runner alongside a Python-hosted terminal.
+
+The browser executes full-precision ONNX exports of the official tokenizer and pretrained Kronos-small attention and decoding graphs using ONNX Runtime Web 1.23.2. It uses a 96-candle context and eight reproducible sample paths across the existing eight resolutions, with holding periods of one, three and six candles. The random number generator differs from PyTorch. Each export is checked against the official graph on three sequence lengths and batch sizes, and the browser verifies each model chunk's SHA-256 digest. Shorter intervals and wider catalogs can outrun tablet compute. A missed window leaves the forecast archived. Browser runs show **NO TRADE** and labeled raw sample frequencies. The walk-forward calibration and its paper-signal gates remain available in the Python edition. The browser uses separate local journal storage and resolves prior records when that market and profile are revisited.
+
+The hosted build includes the assets. To reproduce them locally, install the Python requirements below and Node.js with npm, then run:
+
+```sh
+python -m pip install onnx==1.19.1 onnxruntime==1.23.2
+HF_HUB_DISABLE_XET=1 bash kronos_scan/build-browser.sh
+python -m http.server 8060 --bind 127.0.0.1 --directory web
+```
+
+Open `http://127.0.0.1:8060/kronos/` on that machine. Publish the generated `web/kronos/assets/` along with the static terminal. The generated files are excluded from the application Git branch. A browser can reuse downloaded assets from its HTTP cache. Clearing site data also removes the local journal.
+
 ## Installation and startup
 
 Use Python 3.11 or 3.12. From the repository root on a Linux host with no GPU:
@@ -17,7 +33,7 @@ HF_HUB_DISABLE_XET=1 python -m kronos_scan.server
 
 On CUDA-equipped systems, install the appropriate PyTorch 2.8 build and set `KRONOS_DEVICE=cuda:0`. The default uses two CPU threads. The first start downloads the public pretrained weights and tokenizer, roughly 115 MB in all. After the first successful load, `HF_HUB_OFFLINE=1` allows inference from the cached weights. Weight downloads and market data use ordinary HTTPS with certificate verification.
 
-Open [http://127.0.0.1:8076/](http://127.0.0.1:8076/) on the computer running the service and select **Kronos AI Scanner**. A loopback address on a tablet refers to the tablet itself. For a tablet, open the HTTPS address of your authenticated reverse proxy or a configured Codex Cloud HTTP preview routed to this Python service. The bundled server binds to loopback by default and has no user authentication. The static terminal can display the page and service status but cannot perform Kronos inference by itself. Stop the local service with Ctrl+C.
+Open [http://127.0.0.1:8076/](http://127.0.0.1:8076/) on the computer running the service and select **Kronos AI Scanner**. A loopback address on a tablet refers to the tablet itself. For a tablet, open the HTTPS address of your authenticated reverse proxy or a configured Codex Cloud HTTP preview routed to this Python service. The bundled server binds to loopback by default and has no user authentication. The static terminal uses the browser inference edition when its model assets are present. Stop the local Python service with Ctrl+C.
 
 Quick smoke test with two markets and a smaller CPU load:
 

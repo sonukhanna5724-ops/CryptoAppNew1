@@ -37,3 +37,6 @@ charts/output/
 
 # Local Kronos Scanner database and weight cache
 .kronos-data/
+
+# Generated Kronos browser model and runtime assets
+web/kronos/assets/

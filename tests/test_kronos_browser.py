@@ -40,6 +40,7 @@ class KronosBrowserTest(unittest.TestCase):
                     "upSample": .75, "downSample": .25, "flatSample": 0, "forecastPrice": 104, "signal": "NO TRADE",
                     "historical": [{"time": START - 300, "open": 100, "high": 102, "low": 99, "close": 101}],
                     "forecast": [{"time": START, "open": 101, "high": 106, "low": 100, "close": 104, "q10": 102, "q90": 107}]}
+        self.page.route("**/api/kronos/status", lambda route: route.fulfill(json={"service": "kronos"}))
         self.page.route("**/api/kronos/markets**", lambda route: route.fulfill(json=state))
         self.page.route("**/api/kronos/detail**", lambda route: route.fulfill(json={
             "symbol": "BTCUSD", "forecast": forecast, "evaluation": None,
@@ -60,7 +61,15 @@ class KronosBrowserTest(unittest.TestCase):
 
     def test_unavailable_backend_never_fabricates_market_rows(self):
         self.page.route("**/api/kronos/markets**", lambda route: route.fulfill(status=503, json={}))
-        self.page.goto(BASE + "/kronos/")
+        self.page.goto(BASE + "/kronos/?runtime=server")
         expect(self.page.locator("#service")).to_have_text("Kronos service unavailable")
+        expect(self.page.locator("#markets tr")).to_have_count(0)
+        self.assertEqual(self.errors, [])
+
+    def test_static_terminal_starts_with_an_on_device_scan_control(self):
+        self.page.route("**/api/kronos/status", lambda route: route.fulfill(status=404, json={}))
+        self.page.goto(BASE + "/kronos/")
+        expect(self.page.get_by_role("button", name="Start scanner")).to_be_visible()
+        expect(self.page.locator("#service")).to_contain_text("Browser scanner ready to start")
         expect(self.page.locator("#markets tr")).to_have_count(0)
         self.assertEqual(self.errors, [])

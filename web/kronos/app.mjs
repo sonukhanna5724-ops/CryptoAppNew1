@@ -1,3 +1,5 @@
+import { browserClient } from "./browser-client.mjs";
+
 const $ = (id) => document.getElementById(id);
 const base = new URL("../api/kronos/", location.href);
 const numbers = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 6 });
@@ -7,17 +9,54 @@ const showNumber = (x) => Number.isFinite(x) ? numbers.format(x) : "—";
 const percent = (x) => Number.isFinite(x) ? (x * 100).toFixed(2) + "%" : "—";
 const stamp = (t) => Number.isFinite(t) ? clock.format(t * 1000) : "—";
 const stateLabels = { loading: "Loading Kronos-small weights", ready: "Kronos-small · scanning", "data-error": "Delta data unavailable",
-  "model-unavailable": "Kronos model unavailable" };
+  "model-unavailable": "Kronos model unavailable", idle: "Browser scanner ready to start",
+  paused: "Browser scanner paused", busy: "Kronos is running in another tab" };
 let data = null, selected = null, order = 0, detailOrder = 0, limit = 40, chart = null, chartKey;
-let marketRequest, detailRequest;
+let marketRequest, detailRequest, browser, wanted = false, toggleBusy = false;
 
-async function api(path, params, signal) {
+async function http(path, params, signal) {
   const url = new URL(path, base);
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
   const timeout = AbortSignal.timeout(8000);
   const response = await fetch(url, { cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!response.ok || !response.headers.get("Content-Type")?.includes("application/json")) throw new Error("Kronos service unavailable");
   return response.json();
+}
+
+async function chooseRuntime() {
+  const force = new URL(location.href).searchParams.get("runtime");
+  if (force !== "browser") {
+    try {
+      const service = await http("status", {}, AbortSignal.timeout(2500));
+      if (service.service === "kronos" || force === "server") return;
+    } catch {
+      if (force === "server") return;
+    }
+  }
+  browser = browserClient();
+  $("browserControls").hidden = false;
+}
+
+function api(path, params, signal) { return browser ? browser(path, params, signal) : http(path, params, signal); }
+
+async function setBrowserRun(active) {
+  if (!browser) return;
+  try { await browser(active ? "start" : "pause"); }
+  catch (error) { $("service").textContent = error.message; }
+}
+
+function renderBrowser(result) {
+  if (["busy", "model-unavailable"].includes(result.state)) wanted = false;
+  $("toggleScanner").textContent = wanted ? "Pause scanner" :
+    result.state === "idle" ? "Start scanner" : "Resume scanner";
+  const progress = result.progress;
+  $("downloadProgress").hidden = result.state !== "loading" || !progress;
+  if (progress) {
+    $("downloadProgress").max = progress.total;
+    $("downloadProgress").value = progress.done;
+    if (result.state === "loading") $("service").textContent += " · " +
+      (progress.done === progress.total ? "Preparing model sessions" : Math.floor(progress.done / progress.total * 100) + "%");
+  }
 }
 
 function element(tag, content) {
@@ -116,7 +155,7 @@ function renderDetail(out) {
   $("detail").hidden = false;
   const f = out.forecast;
   const current = data.markets.find((market) => market.symbol === out.symbol);
-  const live = !!f && current?.forecastPrice != null && data.now < f.entry && current?.price != null;
+  const live = !!f && data.state === "ready" && current?.forecastPrice != null && data.now < f.entry && current?.price != null;
   $("marketStatus").textContent = f ? (live ? f.reason : "Archived forecast · " + stamp(f.generated)) :
     current?.status ?? "Waiting for the first forecast";
   $("metrics").replaceChildren(...(f ? [
@@ -195,14 +234,16 @@ async function refresh() {
     options("frame", data.frames, String);
     options("horizon", data.horizons, (n) => n + (n === 1 ? " candle" : " candles"));
     $("service").textContent = (stateLabels[data.state] ?? data.state) + (data.error ? " · " + data.error : "");
+    if (browser) renderBrowser(data);
     renderMarkets();
     void loadDetail();
   } catch (error) {
     if (controller.signal.aborted || sequence !== order) return;
     data = null;
     $("markets").replaceChildren();
-    $("service").textContent = "Kronos service unavailable";
-    $("scanStatus").textContent = "Start the Python Kronos service and open the terminal from that service.";
+    $("service").textContent = browser ? "Browser scanner unavailable" : "Kronos service unavailable";
+    $("scanStatus").textContent = browser ? "Reload to try the browser scanner again." :
+      "Start the Python Kronos service and open the terminal from that service.";
     $("more").hidden = true;
     $("detail").hidden = true;
     removeChart();
@@ -218,6 +259,19 @@ for (const id of ["frame", "horizon"]) $(id).addEventListener("change", () => {
   void refresh();
 });
 $("more").addEventListener("click", () => { limit += 40; renderMarkets(); });
-document.addEventListener("visibilitychange", refresh);
-setInterval(refresh, 5000);
+$("toggleScanner").addEventListener("click", async () => {
+  if (toggleBusy) return;
+  wanted = !wanted;
+  toggleBusy = true;
+  $("toggleScanner").disabled = true;
+  try { await setBrowserRun(wanted && !document.hidden); }
+  finally { toggleBusy = false; $("toggleScanner").disabled = false; }
+  void refresh();
+});
+document.addEventListener("visibilitychange", () => { void setBrowserRun(wanted && !document.hidden).then(refresh); });
+window.addEventListener("pagehide", () => { void setBrowserRun(false); });
+window.addEventListener("pageshow", ({ persisted }) => { if (persisted) void setBrowserRun(wanted && !document.hidden).then(refresh); });
+try { await chooseRuntime(); }
+catch (error) { $("service").textContent = error.message; }
+setInterval(refresh, 3000);
 void refresh();

@@ -16,6 +16,11 @@
     <div><h1>Kronos AI Scanner</h1><p>Delta Exchange India perpetual futures</p></div>
     <p id="service" role="status">Connecting to the Kronos service…</p>
   </header>
+  <div class="browser-controls" id="browserControls" hidden>
+    <button id="toggleScanner" type="button">Start scanner</button>
+    <progress id="downloadProgress" aria-label="Kronos model download" hidden></progress>
+    <p>First start downloads about 125 MiB. Keep this tab visible to scan. The forecast journal is saved in this browser.</p>
+  </div>
   <section aria-labelledby="scannerTitle">
     <header class="section-head">
       <h2 id="scannerTitle">Market scanner</h2>
