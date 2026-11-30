@@ -199,21 +199,21 @@ export async function getCandles(symbol, frame, from, to, signal) {
   return [...rows.values()];
 }
 
-export async function getProducts() {
+export async function getProducts(signal) {
   const products = new Map();
   const cursors = new Set();
   let after;
   do {
     const params = { states: "live", page_size: 500 };
     if (after) params.after = after;
-    const { result, meta } = await request("/products", params);
+    const { result, meta } = await request("/products", params, signal);
     if (!Array.isArray(result)) throw new Error("Delta returned an invalid market catalog.");
     for (const product of result) {
       if (!product.symbol || product.state !== "live") continue;
       const { symbol, contract_type: type, description, underlying_asset: asset, tick_size: tick, launch_time: launch } = product;
       const name = type === "perpetual_futures" && asset?.name ? `${asset.name} perpetual` :
         description || asset?.name || symbol;
-      products.set(symbol, { symbol, name, type, asset: asset?.symbol, tick, launch: Date.parse(launch) / 1000,
+      products.set(symbol, { symbol, name, type, asset: asset?.symbol, tick, launch: Date.parse(launch) / 1000, expires: Date.parse(product.settlement_time) / 1000,
         contract: {
           unit: product.contract_unit_currency, multiplier: number(product.contract_value),
           notional: product.notional_type, quote: product.quoting_asset?.symbol, settle: product.settling_asset?.symbol,
@@ -237,6 +237,18 @@ export async function getExchangeSettings(signal) {
 export async function getTickers(symbol) {
   const path = symbol ? "/tickers/" + encodeURIComponent(symbol) : "/tickers";
   return (await request(path)).result;
+}
+
+export async function getDerivativeTickers(signal) {
+  return (await request("/tickers", { contract_types: "perpetual_futures,futures" }, signal)).result;
+}
+
+export async function getPublicBook(symbol, signal) {
+  return (await request("/l2orderbook/" + encodeURIComponent(symbol), { depth: 10 }, signal)).result;
+}
+
+export async function getPublicTrades(symbol, signal) {
+  return (await request("/trades/" + encodeURIComponent(symbol), null, signal)).result;
 }
 
 export function change(open, last) {

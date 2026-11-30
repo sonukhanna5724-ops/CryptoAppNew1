@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101722">
+<title>Stochastic Quant AI · CryptoAppNew1</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.mjs"></script>
+</head>
+<body>
+<nav class="terminal" aria-label="Terminal workspace">
+  <a href="../">Trading terminal</a>
+  <span aria-current="page">Stochastic Quant AI</span>
+</nav>
+<main>
+  <header class="heading">
+    <div>
+      <h1>Stochastic Quant AI</h1>
+      <p>Delta Exchange India · Research and signals</p>
+    </div>
+    <p id="service" class="connection" role="status">Connecting to the research service…</p>
+  </header>
+  <dl id="overview" class="metrics"></dl>
+  <section class="panel" aria-labelledby="scanner">
+    <header class="section-heading">
+      <h2 id="scanner">Market scanner</h2>
+      <div class="controls">
+        <label>Search <input id="search" type="search" placeholder="Coin or contract"></label>
+        <label>Sort by
+          <select id="sort">
+            <option value="rank">Validated opportunity</option>
+            <option value="turnover">24h turnover</option>
+            <option value="fresh">Latest forecast</option>
+            <option value="symbol">Contract</option>
+          </select>
+        </label>
+        <label>Horizon
+          <select id="scanHorizon">
+            <option value="">Best validated</option>
+            <option value="5">5 minutes</option><option value="15">15 minutes</option>
+            <option value="30">30 minutes</option><option value="60">60 minutes</option>
+          </select>
+        </label>
+      </div>
+    </header>
+    <p id="marketStatus" class="subtle"></p>
+    <div class="scroll" tabindex="0" aria-label="Market results">
+      <table>
+        <thead><tr><th>Coin / contract</th><th>Signal</th><th>Horizon</th><th>Target first</th><th>Net EV</th><th>Annual volatility</th><th>Liquidity</th><th>Uncertainty</th><th>Updated (IST)</th></tr></thead>
+        <tbody id="marketRows"></tbody>
+      </table>
+    </div>
+    <button id="more" type="button" hidden>Show more markets</button>
+  </section>
+  <section class="panel" id="details" aria-labelledby="detailTitle" hidden>
+    <header class="section-heading">
+      <div><h2 id="detailTitle"></h2><p id="detailStatus" class="subtle" role="status"></p></div>
+      <a id="openChart" href="../">Open live chart</a>
+    </header>
+    <div class="controls">
+      <label>Prediction horizon <select id="detailHorizon"><option>5</option><option>15</option><option>30</option><option>60</option></select> minutes</label>
+      <label>Barrier side <select id="side"><option value="long">Long</option><option value="short">Short</option></select></label>
+    </div>
+    <dl id="quoteDetails" class="metrics"></dl>
+    <p id="forecastStatus" class="subtle"></p>
+    <dl id="forecastMetrics" class="metrics"></dl>
+    <div id="researchExamples" class="plots"></div>
+    <details id="modelSection" open>
+      <summary>Research and performance</summary>
+      <div id="modelReport"></div>
+    </details>
+    <details>
+      <summary>Prediction journal</summary>
+      <p class="subtle">Decisions are recorded first. Realized outcomes are added after the observation window closes.</p>
+      <a id="journalApi" href="../api/stochastic/journal">Open journal data</a>
+      <div class="scroll" tabindex="0" aria-label="Recent decisions">
+        <table><thead><tr><th>Issued (IST)</th><th>Horizon</th><th>Decision</th><th>Reason</th><th>Outcome</th><th>Brier error</th><th>Hypothetical long / short</th></tr></thead>
+        <tbody id="journalRows"></tbody></table>
+      </div>
+    </details>
+  </section>
+</main>
+</body>
+</html>
