@@ -1,7 +1,7 @@
 import { confirmedHistory, ratesFor } from "./data.mjs";
 import { cachedBars } from "./store.mjs";
 import { STEP, WARMUP, floor, indicators, closedSignal } from "./strategy.mjs";
-import { createBook, enter, exit, onPrice, trail, sample, applyFunding } from "./portfolio.mjs";
+import { createBook, enter, exit, onPrice, trail, sample, applyFunding, stopHit, adversePrice } from "./portfolio.mjs";
 
 export const DAY = 86400;
 const compare = (a, b) => a.symbol.localeCompare(b.symbol);
@@ -36,7 +36,7 @@ export function batch(replay, rows, at, ratesByMarket = new Map()) {
         book.fundingGaps++;
       }
     }
-    if (bar.open <= p.stop) exit(book, symbol, bar.open, at, "ATR trailing stop", { reconstructed: true });
+    if (stopHit(p, bar.open)) exit(book, symbol, bar.open, at, "ATR trailing stop", { reconstructed: true });
   }
   for (const { symbol, bar } of ordered) {
     const state = states.get(symbol);
@@ -49,14 +49,15 @@ export function batch(replay, rows, at, ratesByMarket = new Map()) {
   }
   for (const { symbol, bar } of ordered) {
     const p = book.positions[symbol];
-    if (p && bar.low <= p.stop) exit(book, symbol, p.stop, at + STEP - 1, "ATR trailing stop", { reconstructed: true });
+    if (p && stopHit(p, adversePrice(p, bar))) exit(book, symbol, p.stop, at + STEP - 1, "ATR trailing stop", { reconstructed: true });
   }
   for (const { symbol, bar } of ordered) {
     const state = states.get(symbol);
     onPrice(book, symbol, bar.close, at + STEP);
     trail(book, symbol, bar, at + STEP);
-    const result = closedSignal(state.input, bar, at + STEP);
-    state.pending = result?.qualified ? { ...result, direction: 1 } : null;
+    const direction = book.direction ?? 1;
+    const result = closedSignal(state.input, bar, at + STEP, direction);
+    state.pending = result?.qualified ? { ...result, direction } : null;
     state.previous = bar;
   }
   sample(book, at + STEP);
@@ -72,13 +73,13 @@ async function parallel(items, fn, signal) {
   }));
 }
 
-export async function replay({ config, specs, from, to, fx, id, progress, signal, load = confirmedHistory,
+export async function replay({ config, specs, from, to, fx, id, direction = 1, progress, signal, load = confirmedHistory,
   cache = cachedBars, funding = ratesFor }) {
   from = floor(from); to = floor(to);
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) throw new Error("Choose a date range with closed Delta candles.");
   const usable = specs.filter((p) => !p.disabled);
   if (!usable.length) throw new Error("No instruments meet the contract requirements.");
-  const book = createBook(config, "Backtest", id);
+  const book = createBook(config, "Backtest", id, direction);
   Object.assign(book, { rejections: {}, start: from, end: to, fx, checkedMarkets: usable.length, priceGaps: 0, missingBars: 0 });
   const session = engine(book, usable, fx.value), rates = new Map();
   sample(book, from);

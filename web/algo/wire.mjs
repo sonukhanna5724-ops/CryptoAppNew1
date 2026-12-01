@@ -2,8 +2,9 @@ export const wire = new EventTarget();
 export let marketCatalog = new Map();
 export let connection = false;
 export let paperSymbols = [];
-export let longSymbols = new Set();
-export let longPositions = new Set();
+export let atrSymbols = new Set();
+export let atrPositions = new Set();
+const atrWatchers = new Map();
 let clockOffset = 0;
 export const exchangeSeconds = () => Math.floor((Date.now() - clockOffset) / 1000);
 export function setClock(seconds) {
@@ -25,25 +26,33 @@ export function watchSymbols(symbols) {
   wire.dispatchEvent(new Event("subscriptions"));
 }
 
-export function watchLongOnly(symbols, positions) {
-  const next = new Set(symbols), open = new Set(positions);
-  const equal = (a, b) => a.size === b.size && [...a].every((value) => b.has(value));
-  if (equal(next, longSymbols) && equal(open, longPositions)) return;
-  longSymbols = next;
-  longPositions = open;
+const equal = (a, b) => a.size === b.size && [...a].every((value) => b.has(value));
+
+export function watchAtr(direction, symbols, positions) {
+  atrWatchers.set(direction, { symbols: new Set(symbols), positions: new Set(positions) });
+  const watchers = [...atrWatchers.values()];
+  const next = new Set(watchers.flatMap(({ symbols }) => [...symbols]));
+  const open = new Set(watchers.flatMap(({ positions }) => [...positions]));
+  if (equal(next, atrSymbols) && equal(open, atrPositions)) return;
+  atrSymbols = next;
+  atrPositions = open;
   wire.dispatchEvent(new Event("subscriptions"));
 }
 
 export function publishMessage(message) {
   if (message.type === "heartbeat") setClock(Number(message.ts_publish) / 1e6);
   if (paperSymbols.includes(message.sy)) wire.dispatchEvent(new CustomEvent("market", { detail: message }));
-  if (message.type === "ticker" && longSymbols.size && Array.isArray(message.d)) {
+  if (message.type === "ticker" && atrSymbols.size && Array.isArray(message.d)) {
     for (const row of message.d) {
-      if (longSymbols.has(row.s)) wire.dispatchEvent(new CustomEvent("long-market", {
-        detail: { ...row, type: "ticker", sy: row.s, ts: message.ts },
-      }));
+      for (const [direction, watcher] of atrWatchers) {
+        if (watcher.symbols.has(row.s)) wire.dispatchEvent(new CustomEvent("atr-market:" + direction, {
+          detail: { ...row, type: "ticker", sy: row.s, ts: message.ts },
+        }));
+      }
     }
-  } else if (message.type === "trades" && longPositions.has(message.sy)) {
-    wire.dispatchEvent(new CustomEvent("long-market", { detail: message }));
+  } else if (message.type === "trades" && atrPositions.has(message.sy)) {
+    for (const [direction, watcher] of atrWatchers) {
+      if (watcher.positions.has(message.sy)) wire.dispatchEvent(new CustomEvent("atr-market:" + direction, { detail: message }));
+    }
   }
 }

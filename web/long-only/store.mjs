@@ -1,43 +1,50 @@
-const db = new Promise((resolve, reject) => {
-  if (!globalThis.indexedDB) { resolve(null); return; }
-  const request = indexedDB.open("cryptoapp-long-only", 1);
-  request.onupgradeneeded = () => {
-    for (const name of ["state", "runs", "history"]) request.result.createObjectStore(name);
-  };
-  request.onsuccess = () => {
-    request.result.onversionchange = () => request.result.close();
-    resolve(request.result);
-  };
-  request.onerror = () => reject(request.error);
-});
+function strategyStore(name, tables) {
+  let db;
+  function open() {
+    db ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      request.onupgradeneeded = () => {
+        for (const table of tables) request.result.createObjectStore(table);
+      };
+      request.onsuccess = () => {
+        request.result.onversionchange = () => { request.result.close(); db = null; };
+        resolve(request.result);
+      };
+      request.onerror = () => reject(request.error);
+    });
+    return db;
+  }
 
-async function access(table, mode, run) {
-  const storage = await db;
-  if (!storage) throw new Error("Browser storage unavailable");
-  return new Promise((resolve, reject) => {
-    const tx = storage.transaction(table, mode);
-    const request = run(tx.objectStore(table));
-    tx.oncomplete = () => resolve(request.result);
-    tx.onabort = () => reject(tx.error ?? new Error("Storage transaction aborted"));
-  });
+  async function transaction(tables, mode, operation) {
+    const storage = await open();
+    return new Promise((resolve, reject) => {
+      const tx = storage.transaction(tables, mode);
+      const request = operation(tx);
+      tx.oncomplete = () => resolve(request?.result);
+      tx.onabort = () => reject(tx.error ?? new Error("Storage transaction aborted"));
+    });
+  }
+
+  const access = (table, mode, run) => transaction(table, mode, (tx) => run(tx.objectStore(table)));
+  return {
+    read: (table, key) => access(table, "readonly", (s) => s.get(key)),
+    write: (table, key, value) => access(table, "readwrite", (s) => s.put(value, key)),
+    runs: () => access("runs", "readonly", (s) => s.getAll()),
+    configureBook: (book, archived) => transaction(archived ? ["state", "runs"] : ["state"], "readwrite", (tx) => {
+      const table = tx.objectStore("state");
+      table.put(book.config, "settings");
+      table.put(book, "paper");
+      if (archived) tx.objectStore("runs").add(archived, archived.id);
+    }),
+  };
 }
 
-export const read = (table, key) => access(table, "readonly", (s) => s.get(key));
-export const write = (table, key, value) => access(table, "readwrite", (s) => s.put(value, key));
-export const runs = () => access("runs", "readonly", (s) => s.getAll());
+const longStore = strategyStore("cryptoapp-long-only", ["state", "runs", "history"]);
+const shortStore = strategyStore("cryptoapp-short-only", ["state", "runs"]);
+export const storageFor = (direction) => direction === -1 ? shortStore : longStore;
 
-export async function configureBook(book, archived) {
-  const storage = await db;
-  return new Promise((resolve, reject) => {
-    const tx = storage.transaction(archived ? ["state", "runs"] : ["state"], "readwrite");
-    const table = tx.objectStore("state");
-    table.put(book.config, "settings");
-    table.put(book, "paper");
-    if (archived) tx.objectStore("runs").add(archived, archived.id);
-    tx.oncomplete = resolve;
-    tx.onabort = () => reject(tx.error ?? new Error("Could not save the paper settings."));
-  });
-}
+// Only public and identical Delta candles are shared. Each portfolio and report has its own database.
+const { read, write } = longStore;
 
 export async function cachedBars(spec, from, through, signal, load) {
   const key = [spec.symbol, from, through];

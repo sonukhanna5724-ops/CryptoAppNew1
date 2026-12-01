@@ -1,13 +1,14 @@
 import { aggregate3m, exchangeFx, minuteHistory } from "../algo/data.mjs";
-import { connection, exchangeSeconds as now, marketCatalog, watchLongOnly, wire } from "../algo/wire.mjs";
-import { askDepth, confirmedHistory, fundingEstimate, futures, liveQuote, ratesFor } from "./data.mjs";
-import { STEP, WARMUP, closedSignal, floor, indicators } from "./strategy.mjs";
-import { applyFunding, createBook, enter, exit, onPrice, reconcileTradeFunding, sample, trail } from "./portfolio.mjs";
-import { configureBook, read, write } from "./store.mjs";
+import { connection, exchangeSeconds as now, marketCatalog, watchAtr, wire } from "../algo/wire.mjs";
+import { orderDepth, confirmedHistory, fundingEstimate, futures, liveQuote, ratesFor } from "./data.mjs";
+import { STEP, WARMUP, closedSignal, floor, indicators, sideName } from "./strategy.mjs";
+import { adversePrice, applyFunding, createBook, enter, exit, onPrice, reconcileTradeFunding, sample, stopHit, trail } from "./portfolio.mjs";
+import { storageFor } from "./store.mjs";
 
 const FRESH = 20;
 const sorted = (items) => [...items].sort((a, b) => a.symbol.localeCompare(b.symbol));
 const openPositions = (book) => Object.values(book?.positions ?? {});
+const exitQuote = (direction, quote) => direction === 1 ? quote.bid : quote.ask;
 
 async function pool(items, run) {
   let index = 0;
@@ -28,13 +29,16 @@ export class Paper {
   generation = 0;
   persisted = Promise.resolve();
 
-  constructor(render) {
+  constructor(render, direction = 1) {
     this.render = render;
+    this.direction = direction;
+    this.side = sideName(direction);
+    this.store = storageFor(direction);
     wire.addEventListener("catalog", () => {
       this.catalog();
       this.render();
     });
-    wire.addEventListener("long-market", ({ detail }) => this.message(detail));
+    wire.addEventListener("atr-market:" + direction, ({ detail }) => this.message(detail));
     wire.addEventListener("connection", ({ detail: connected }) => {
       this.breakFeed(connected ? "Checking missed candles…" : "Feed disconnected · entries suspended");
     });
@@ -49,7 +53,7 @@ export class Paper {
   }
 
   async restore() {
-    this.book = await read("state", "paper");
+    this.book = await this.store.read("state", "paper");
     if (!this.book) return;
     this.catalog();
     if (openPositions(this.book).length) await this.start(this.book.config, true);
@@ -59,7 +63,7 @@ export class Paper {
     if (this.release) return true;
     if (!navigator.locks) throw new Error("This browser cannot guarantee a single paper-trading tab.");
     return new Promise((resolve, reject) => {
-      navigator.locks.request("cryptoapp-long-only-paper", { ifAvailable: true }, async (lock) => {
+      navigator.locks.request("cryptoapp-" + this.side.toLowerCase() + "-only-paper", { ifAvailable: true }, async (lock) => {
         if (!lock) { resolve(false); return; }
         const active = new Promise((done) => { this.release = done; });
         resolve(true);
@@ -80,8 +84,8 @@ export class Paper {
     }
     this.starting = true;
     try {
-      if (!await this.claim()) throw new Error("Another terminal tab owns the Long Only paper session.");
-      this.book = await read("state", "paper") ?? createBook(config, "Paper", crypto.randomUUID());
+      if (!await this.claim()) throw new Error("Another terminal tab owns the " + this.side + " Only paper session.");
+      this.book = await this.store.read("state", "paper") ?? createBook(config, "Paper", crypto.randomUUID(), this.direction);
       this.state = recover ? "paused" : "running";
       this.entriesSince = now();
       this.breakFeed("Checking market data…");
@@ -102,14 +106,14 @@ export class Paper {
   watch() {
     const positions = openPositions(this.book).map((p) => p.symbol);
     const full = (this.universe ?? []).filter((spec) => !spec.disabled).map((spec) => spec.symbol);
-    watchLongOnly(this.state === "draining" ? positions : [...full, ...positions], positions);
+    watchAtr(this.direction, this.state === "draining" ? positions : [...full, ...positions], positions);
   }
 
   save() {
     if (!this.book || !this.release) return this.persisted;
     this.book.lifecycle = this.state;
     const snapshot = structuredClone(this.book);
-    this.persisted = this.persisted.catch(() => {}).then(() => write("state", "paper", snapshot)).catch((error) => {
+    this.persisted = this.persisted.catch(() => {}).then(() => this.store.write("state", "paper", snapshot)).catch((error) => {
       this.state = "paused";
       this.storageFailed = true;
       this.status = "Storage unavailable · new entries paused: " + error.message;
@@ -155,7 +159,7 @@ export class Paper {
     this.state = "stopped";
     this.generation++;
     this.work?.abort();
-    watchLongOnly([], []);
+    watchAtr(this.direction, [], []);
     this.status = "Paper strategy stopped";
     await this.save();
     if (!this.storageFailed) { this.release?.(); this.release = null; }
@@ -167,11 +171,11 @@ export class Paper {
     await this.persisted;
     if (!await this.claim()) throw new Error("Another tab is editing this paper journal.");
     try {
-      const original = await read("state", "paper");
+      const original = await this.store.read("state", "paper");
       if (openPositions(original).length) throw new Error("Close all positions before changing settings.");
       if (!reset && original && config.capital !== original.config.capital) throw new Error("Reset the simulation to change starting capital.");
-      const snapshot = reset || !original ? createBook(config, "Paper", crypto.randomUUID()) : { ...original, config, fx: null };
-      await configureBook(snapshot, reset ? original : null);
+      const snapshot = reset || !original ? createBook(config, "Paper", crypto.randomUUID(), this.direction) : { ...original, config, fx: null };
+      await this.store.configureBook(snapshot, reset ? original : null);
       this.book = snapshot;
       this.storageFailed = false;
     } finally {
@@ -186,10 +190,12 @@ export class Paper {
     this.deliver();
     for (const symbol of [...symbols].sort()) {
       const quote = this.quotes.get(symbol);
-      if (!quote || now() - quote.time >= FRESH) throw new Error("No fresh executable bid for " + symbol);
+      if (!quote || now() - quote.time >= FRESH) {
+        throw new Error("No fresh executable " + (this.direction === 1 ? "bid" : "ask") + " for " + symbol);
+      }
     }
     for (const symbol of [...symbols].sort()) {
-      exit(this.book, symbol, this.quotes.get(symbol).bid, now(), "Manual emergency exit", { isBid: true });
+      exit(this.book, symbol, exitQuote(this.direction, this.quotes.get(symbol)), now(), "Manual emergency exit", { isQuote: true });
     }
     this.changed();
   }
@@ -201,10 +207,10 @@ export class Paper {
       const quote = liveQuote(raw);
       if (!quote || Math.abs(now() - quote.time) >= FRESH || quote.time <= (this.quotes.get(symbol)?.time ?? 0)) return;
       this.quotes.set(symbol, quote);
-      if (this.book?.positions[symbol]) this.queuePrice({ symbol, time: quote.time, price: quote.bid, isBid: true });
+      if (this.book?.positions[symbol]) this.queuePrice({ symbol, time: quote.time, price: exitQuote(this.direction, quote), isQuote: true });
     } else if (raw.type === "trades" && this.book?.positions[symbol]) {
       const time = Number(raw.t ?? raw.timestamp) / 1e6, price = Number(raw.p ?? raw.price);
-      if (Math.abs(now() - time) < FRESH && price > 0) this.queuePrice({ symbol, time, price, isBid: false });
+      if (Math.abs(now() - time) < FRESH && price > 0) this.queuePrice({ symbol, time, price });
     }
   }
 
@@ -315,24 +321,27 @@ export class Paper {
       const input = prior ?? indicators();
       this.inputs.set(spec.symbol, input);
       for (const bar of bars) {
-        const result = closedSignal(input, bar, anchor);
+        const result = closedSignal(input, bar, anchor, this.direction);
         if (!result) continue;
         if (trail(this.book, spec.symbol, bar, anchor)) {
           // A newly raised stop protects the next observed quote; never reapply it to old prices.
           const quote = this.quotes.get(spec.symbol);
           if (quote && quote.time >= result.time && now() - quote.time < FRESH) {
             const p = this.book.positions[spec.symbol];
-            onPrice(this.book, spec.symbol, quote.bid, Math.max(p.time, Math.floor(quote.time)), { isBid: true });
+            onPrice(this.book, spec.symbol, exitQuote(this.direction, quote), Math.max(p.time, Math.floor(quote.time)), { isQuote: true });
           }
           this.changed();
         }
         const live = this.quotes.get(spec.symbol);
         const eligible = result.qualified && result.time === anchor && !!prior && result.time >= this.entriesSince && started - anchor < STEP &&
           live && now() - live.time < FRESH;
-        const reason = result.crossover === 1 && !result.qualified ? "Bullish crossover rejected by trend or ATR" :
-          result.qualified && !eligible ? "Warm-up, stale quote or expired signal" : eligible ? "Fresh long candidate" : "Waiting for a fresh bullish crossover";
+        const bias = this.direction === 1 ? "bullish" : "bearish";
+        const reason = result.crossover === this.direction && !result.qualified ?
+          (this.direction === 1 ? "Bullish" : "Bearish") + " crossover rejected by trend or ATR" :
+          result.qualified && !eligible ? "Warm-up, stale quote or expired signal" : eligible ? "Fresh " + this.side.toLowerCase() + " candidate" :
+          "Waiting for a fresh " + bias + " crossover";
         this.signals.set(spec.symbol, { ...result, reason });
-        if (eligible) candidates.push({ symbol: spec.symbol, spec, signal: { ...result, direction: 1 } });
+        if (eligible) candidates.push({ symbol: spec.symbol, spec, signal: { ...result, direction: this.direction } });
       }
       if (bars.at(-1)?.time !== anchor - STEP) this.signals.set(spec.symbol, { reason: "Latest closed candle unavailable" });
     });
@@ -343,7 +352,7 @@ export class Paper {
       if (this.state !== "running" || this.storageFailed || this.book.priceGaps) break;
       let depth, estimate;
       try {
-        [depth, estimate] = await Promise.all([askDepth(symbol, signal), spec.perpetual ?
+        [depth, estimate] = await Promise.all([orderDepth(symbol, signal), spec.perpetual ?
           fundingEstimate(symbol, signal).catch(() => NaN) : 0]);
       }
       catch (error) {
@@ -366,7 +375,7 @@ export class Paper {
       const result = enter(this.book, spec, confirmed, time, { ...depth,
         reference: (depth.asks[0].price + depth.bids[0].price) / 2 }, spec.settle === "INR" ? 1 : this.book.fx.value, estimate);
       if (result.reason) this.reject(symbol, result.reason);
-      else { this.signals.get(symbol).reason = "Paper long opened"; this.changed(); }
+      else { this.signals.get(symbol).reason = "Paper " + this.side.toLowerCase() + " opened"; this.changed(); }
     }
     if (candidates.length) this.save();
   }
@@ -398,7 +407,7 @@ export class Paper {
       }
       for (const bar of bars) {
         events.push({ type: "open", priority: 1, time: bar.time, symbol: p.symbol, bar },
-          { type: "low", priority: 1, time: bar.time + 59, symbol: p.symbol, bar });
+          { type: "range", priority: 1, time: bar.time + 59, symbol: p.symbol, bar });
       }
       for (const bar of aggregate3m(bars, end)) events.push({ type: "trail", priority: -1, time: bar.time + STEP, symbol: p.symbol, bar });
     }
@@ -411,7 +420,7 @@ export class Paper {
       if (type === "funding") applyFunding(this.book, symbol, time, event.rate, event.mark, at);
       if (type === "trail") trail(this.book, symbol, bar, end);
       if (type === "open") onPrice(this.book, symbol, bar.open, time, { reconstructed: true });
-      if (type === "low" && bar.low <= p.stop) onPrice(this.book, symbol, p.stop, time, { reconstructed: true });
+      if (type === "range" && stopHit(p, adversePrice(p, bar))) onPrice(this.book, symbol, p.stop, time, { reconstructed: true });
     }
     if (gapCount) this.book.priceGaps = (this.book.priceGaps ?? 0) + gapCount;
     this.book.events.push({ time: at, type: gapCount ? "Offline price gaps remain unverified" :

@@ -12,6 +12,7 @@ Open **Stochastic Quant AI** to run a research scanner in a visible browser tab.
 
 - [Kronos AI Scanner browser setup, Python service and backtesting](docs/KRONOS_SCANNER.md)
 - [Long Only Algo Trading startup, risk rules and backtests](docs/LONG_ONLY_ALGO.md)
+- [Short Only Algo Trading startup, execution rules and storage](docs/SHORT_ONLY_ALGO.md)
 - [Algo Trading, paper operation, journal and backtest methodology](web/ALGO_TRADING.md)
 - [Stochastic Quant AI browser operation, validation and optional Node service](docs/STOCHASTIC_QUANT_AI.md)
 - [Market selection, intervals and feed recovery](web/README.md)

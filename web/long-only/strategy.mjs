@@ -4,6 +4,7 @@ export { STEP, WARMUP };
 export const LEVERAGE = 20;
 export const LIMIT = 10;
 export const ATR_LENGTH = 14;
+export const sideName = (direction) => direction === -1 ? "Short" : "Long";
 export const DEFAULTS = Object.freeze({ capital: 100000, baseMargin: 400, maxLevel: 7, maxMargin: 51200,
   drawdownLimit: 25, makerBps: 2, takerBps: 5, gstPercent: 18, slippageBps: 3, spreadBps: 8,
   fundingReserveBps: 5, liquidationBufferBps: 25, fx: null });
@@ -27,7 +28,7 @@ export function configOf(raw) {
 
 export function indicators() { return { ema: indicatorState(), atr: null, sum: 0, samples: 0 }; }
 
-export function closedSignal(state, bar, now) {
+export function closedSignal(state, bar, now, direction = 1) {
   const previous = state.ema.previous;
   if (bar.time + STEP > now || (previous && bar.time <= previous.time)) return null;
   const closed = emaSignal(state.ema, bar, now);
@@ -42,5 +43,5 @@ export function closedSignal(state, bar, now) {
     } else state.atr = (state.atr * (ATR_LENGTH - 1) + tr) / ATR_LENGTH;
   }
   return { time: bar.time + STEP, atr: state.atr, emas: closed.emas, crossover: closed.direction,
-    qualified: closed.direction === 1 && closed.permit && state.atr > 0, price: bar.close };
+    qualified: closed.direction === direction && closed.permit && state.atr > 0, price: bar.close };
 }

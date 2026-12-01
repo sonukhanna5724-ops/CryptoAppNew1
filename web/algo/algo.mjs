@@ -80,6 +80,8 @@ function workspace(algo) {
   activeWorkspace = algo;
   $("longWorkspacePane").hidden = true;
   $("longWorkspace").setAttribute("aria-pressed", "false");
+  if ($("shortWorkspacePane")) $("shortWorkspacePane").hidden = true;
+  $("shortWorkspace")?.setAttribute("aria-pressed", "false");
   $("algoWorkspacePane").hidden = !algo;
   $("chartWorkspacePane").hidden = algo;
   $("algoWorkspace").setAttribute("aria-pressed", String(algo));

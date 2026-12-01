@@ -34,7 +34,7 @@ export async function fundingEstimate(symbol, signal) {
   return number(ticker?.funding_rate) / 100;
 }
 
-export async function askDepth(symbol, signal) {
+export async function orderDepth(symbol, signal) {
   const book = await getPublicBook(symbol, signal);
   const levels = (side) => (side ?? []).map((r) => ({ price: number(r.price ?? r.limit_price), quantity: number(r.size) }))
     .filter((r) => r.price > 0 && r.quantity > 0);
@@ -55,8 +55,37 @@ export function depthFill(levels, quantity) {
   return null;
 }
 
-export const confirmedHistory = (spec, from, to, signal) =>
-  history(spec, Number.isFinite(spec.launch) ? Math.max(from, Math.ceil(spec.launch / STEP) * STEP) : from, to, signal);
+const historyRequests = new Map();
+
+export async function confirmedHistory(spec, from, to, signal) {
+  signal?.throwIfAborted();
+  const start = Number.isFinite(spec.launch) ? Math.max(from, Math.ceil(spec.launch / STEP) * STEP) : from;
+  const key = [spec.symbol, start, to].join(":");
+  let request = historyRequests.get(key);
+  if (!request) {
+    request = { controller: new AbortController(), consumers: 0 };
+    historyRequests.set(key, request);
+    request.result = history(spec, start, to, request.controller.signal).finally(() => {
+      if (historyRequests.get(key) === request) historyRequests.delete(key);
+    });
+  }
+  request.consumers++;
+  let abort;
+  try {
+    if (!signal) return await request.result;
+    const cancelled = new Promise((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    return await Promise.race([request.result, cancelled]);
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort);
+    if (--request.consumers === 0 && historyRequests.get(key) === request) {
+      historyRequests.delete(key);
+      request.controller.abort();
+    }
+  }
+}
 
 export async function ratesFor(spec, from, to, signal) {
   if (!spec.perpetual) return new Map();
