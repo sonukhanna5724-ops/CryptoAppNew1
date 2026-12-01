@@ -11,6 +11,7 @@ Open [http://127.0.0.1:8060](http://127.0.0.1:8060) on the computer running the 
 Open **Stochastic Quant AI** to run a research scanner in a visible browser tab. The journal stays in that browser. The static edition uses public Delta India data and leaves all decisions at **NO TRADE** while models are under research.
 
 - [Kronos AI Scanner browser setup, Python service and backtesting](docs/KRONOS_SCANNER.md)
+- [Long Only Algo Trading startup, risk rules and backtests](docs/LONG_ONLY_ALGO.md)
 - [Algo Trading, paper operation, journal and backtest methodology](web/ALGO_TRADING.md)
 - [Stochastic Quant AI browser operation, validation and optional Node service](docs/STOCHASTIC_QUANT_AI.md)
 - [Market selection, intervals and feed recovery](web/README.md)

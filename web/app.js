@@ -2,7 +2,7 @@ import { bucket, CandleBook, change, FRAMES, getCandles, getTickers, number, pri
   rateLimitRemaining, readCandle, shiftBucket, SOCKET, sourceStep } from "./market-data.mjs";
 import { createMarketPicker } from "./market-picker.mjs";
 import { emaOverlay } from "./algo/strategy.mjs";
-import { paperSymbols, publishCatalog, publishConnection, publishMessage, wire } from "./algo/wire.mjs";
+import { paperSymbols, longSymbols, longPositions, publishCatalog, publishConnection, publishMessage, wire } from "./algo/wire.mjs";
 import { CHART_TYPES, EVENT_TYPES, initChartSettings, loadChartSettings } from "./chart-settings.mjs";
 import { EventProjection, heikinAshi } from "./chart-projections.mjs";
 import { EventSeries, eventIndex, eventRow, eventTime } from "./event-series.mjs";
@@ -623,7 +623,17 @@ function selectView(symbol, label, historical = false) {
 }
 
 function sendChannels(action, channels) {
-  if (channels.length) socket.send(JSON.stringify({ type: action, payload: { channels } }));
+  if (!channels.length) return;
+  const symbols = [], existing = [];
+  for (const channel of channels) {
+    if (channel.name === "ticker") symbols.push(...channel.symbols);
+    else existing.push(channel);
+  }
+  if (symbols.length === 1) existing.push({ name: "ticker", symbols: symbols.splice(0) });
+  if (existing.length) socket.send(JSON.stringify({ type: action, payload: { channels: existing } }));
+  for (let i = 0; i < symbols.length; i += 40) {
+    socket.send(JSON.stringify({ type: action, payload: { channels: [{ name: "ticker", symbols: symbols.slice(i, i + 40) }] } }));
+  }
 }
 
 function reconcileSubscriptions() {
@@ -635,6 +645,8 @@ function reconcileSubscriptions() {
   for (const market of paperSymbols) {
     for (const name of ["trades", "funding_rate"]) desired.set(name + ":" + market, { name, symbols: [market] });
   }
+  for (const market of longSymbols) desired.set("ticker:" + market, { name: "ticker", symbols: [market] });
+  for (const market of longPositions) desired.set("trades:" + market, { name: "trades", symbols: [market] });
   sendChannels("unsubscribe", [...pendingSubscriptions].filter(([key]) => !desired.has(key)).map(([, channel]) => channel));
   sendChannels("subscribe", [...desired].filter(([key]) => !pendingSubscriptions.has(key)).map(([, channel]) => channel));
   pendingSubscriptions = desired;

@@ -1,0 +1,8 @@
+.long-only h3 { font-size: .95rem; margin: 1rem 0 .5rem; }
+.long-only label { color: var(--muted); }
+.long-only details { border-top: 1px solid var(--line); padding: .8rem 0; }
+.long-only summary { cursor: pointer; }
+.long-only .algo-actions { align-items: end; }
+.long-only input[type="search"] { max-width: 13rem; }
+.long-curves { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 1rem; }
+.long-chart { height: 220px; }

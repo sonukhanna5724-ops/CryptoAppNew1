@@ -220,6 +220,10 @@ export async function getProducts(signal) {
           margin: number(product.initial_margin) / 100, fee: number(product.taker_commission_rate),
           maxQuantity: number(product.position_size_limit), maxNotional: number(product.max_leverage_notional), reduceOnly: product.product_specs?.only_reduce_only_orders_allowed,
           fundingStep: number(product.product_specs?.rate_exchange_interval),
+          status: product.trading_status, maintenance: number(product.maintenance_margin) / 100,
+          quantityStep: product.order_size_increment == null ? undefined : number(product.order_size_increment),
+          minimumQuantity: product.minimum_order_size == null ? undefined : number(product.minimum_order_size),
+          minNotional: product.minimum_order_notional == null ? undefined : number(product.minimum_order_notional),
         },
       });
     }
@@ -234,9 +238,9 @@ export async function getExchangeSettings(signal) {
   return (await request("/settings", null, signal)).result;
 }
 
-export async function getTickers(symbol) {
+export async function getTickers(symbol, signal) {
   const path = symbol ? "/tickers/" + encodeURIComponent(symbol) : "/tickers";
-  return (await request(path)).result;
+  return (await request(path, null, signal)).result;
 }
 
 export async function getDerivativeTickers(signal) {

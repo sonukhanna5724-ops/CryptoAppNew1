@@ -16,11 +16,13 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="algo/algo.css">
+<link rel="stylesheet" href="long-only/style.css">
 </head>
 <body>
 <nav class="terminal-nav" aria-label="Terminal workspace" style="flex-wrap:wrap">
   <button type="button" id="chartWorkspace" aria-pressed="true">Charts</button>
   <button type="button" id="algoWorkspace" aria-pressed="false">Algo Trading</button>
+  <button type="button" id="longWorkspace" aria-pressed="false">Long Only Algo Trading</button>
   <a href="stochastic/" style="align-self:center;padding:6px 12px;text-decoration:none">Stochastic Quant AI</a>
   <a href="kronos/" style="align-self:center;padding:6px 12px;text-decoration:none">Kronos AI Scanner</a>
 </nav>
@@ -201,8 +203,84 @@
     </div>
   </form>
 </dialog>
+<main class="algo long-only" id="longWorkspacePane" hidden>
+  <header class="algo-heading"><h1>Long Only Algo Trading</h1><span>Delta Exchange India · Paper trading and backtesting</span></header>
+  <section class="algo-panel" aria-labelledby="longPortfolioTitle">
+    <h2 id="longPortfolioTitle">Paper portfolio</h2>
+    <p id="longStatus" role="status">Loading saved paper state…</p>
+    <div class="algo-actions">
+      <button type="button" id="longStart">Start strategy</button>
+      <button type="button" id="longPause">Pause new entries</button>
+      <button type="button" id="longStop">Stop safely</button>
+      <button type="button" id="longEmergency">Emergency close all</button>
+      <button type="button" id="longReset">Reset simulation</button>
+    </div>
+    <dl id="longMetrics" class="algo-metrics"></dl>
+    <p class="muted small">Planned loss caps apply at entry. Actual paper losses can exceed those caps when prices gap. Keep this terminal tab open for paper monitoring.</p>
+  </section>
+  <section class="algo-panel" aria-labelledby="longMarketsTitle">
+    <h2 id="longMarketsTitle">Live market scanner</h2>
+    <div class="algo-actions">
+      <label>Search instruments <input id="longSearch" type="search" placeholder="BTCUSD"></label>
+      <label><input id="longEligible" type="checkbox"> Eligible only</label>
+    </div>
+    <p id="longMarketCount" class="muted small"></p>
+    <div id="longMarkets" class="algo-table" tabindex="0" aria-label="Market scanner results"></div>
+    <button type="button" id="longMore" hidden>Show more markets</button>
+  </section>
+  <section class="algo-panel" aria-labelledby="longOpenTitle">
+    <h2 id="longOpenTitle">Active positions</h2>
+    <div id="longPositions" class="algo-table" tabindex="0" aria-label="Active positions"></div>
+  </section>
+  <section class="algo-panel">
+    <h2>Strategy settings</h2>
+    <form id="longSettings" class="algo-form">
+      <div id="longFields" class="algo-form"></div>
+      <div class="algo-actions"><button type="submit">Save settings</button></div>
+      <p class="muted small">Fixed strategy parameters are 3-minute candles, EMA 7/12/30, Wilder ATR 14, a fixed 2 ATR trail, 20× leverage and 10 positions. Manual changes apply after all positions close.</p>
+    </form>
+  </section>
+  <section class="algo-panel">
+    <h2>Portfolio backtest</h2>
+    <form id="longBacktest" class="algo-form">
+      <label>Start date (IST) <input type="date" name="from" required></label>
+      <label>End date (IST) <input type="date" name="through" required></label>
+      <label>Starting capital (₹) <input type="number" name="capital" min="1" required></label>
+      <label>Symbols (blank means all eligible) <input type="text" name="symbols" placeholder="BTCUSD, ETHUSD"></label>
+      <div class="algo-actions"><button type="submit" id="longRun">Run backtest</button>
+      <button type="button" id="longCancelRun" hidden>Cancel backtest</button></div>
+    </form>
+    <p id="longBacktestStatus" role="status"></p>
+  </section>
+  <section class="algo-panel">
+    <h2>Performance and trade journal</h2>
+    <div class="algo-actions">
+      <label>Report <select id="longReport"></select></label>
+      <button type="button" id="longCsv">Export journal CSV</button>
+      <button type="button" id="longJson">Export report JSON</button>
+    </div>
+    <p id="longReportNote" class="muted small"></p>
+    <dl id="longPerformance" class="algo-metrics"></dl>
+    <div class="long-curves">
+      <div><h3>Portfolio equity</h3><div id="longEquity" class="long-chart"></div></div>
+      <div><h3>Drawdown</h3><div id="longDrawdown" class="long-chart"></div></div>
+    </div>
+    <details><summary>Coin-wise and monthly performance</summary>
+      <div id="longByCoin" class="algo-table" tabindex="0"></div>
+      <div id="longByMonth" class="algo-table" tabindex="0"></div>
+    </details>
+    <details><summary>Execution rejections and risk events</summary>
+      <div id="longRejections" class="algo-table" tabindex="0"></div>
+      <div id="longEvents" class="algo-table" tabindex="0"></div>
+    </details>
+    <h3>Trade history</h3>
+    <div id="longTrades" class="algo-table" tabindex="0" aria-label="Trade history"></div>
+    <button type="button" id="longOlder" hidden>Show older trades</button>
+  </section>
+</main>
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script type="module" src="app.js"></script>
 <script type="module" src="algo/algo.mjs"></script>
+<script type="module" src="long-only/app.mjs"></script>
 </body>
 </html>
