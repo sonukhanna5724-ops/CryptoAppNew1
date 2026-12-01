@@ -94,6 +94,179 @@ class LongOnlyBrowserTest(unittest.TestCase):
         self.page.get_by_role("button", name="Long Only Algo Trading", exact=True).click()
         expect(self.page.locator("#longMarketCount")).to_contain_text("2 eligible of 3 live futures")
 
+    def saved_paper(self, direction=1):
+        return self.page.evaluate("""async side => {
+            const store = (await import('/long-only/store.mjs')).storageFor(side);
+            return { book: await store.read('state', 'paper'), runs: await store.runs() };
+        }""", direction)
+
+    def close_candle(self, signals):
+        boundary = (self.now // STEP + 1) * STEP
+        for symbol, close in signals.items():
+            self.changed[(symbol, "3m", boundary - STEP)] = (close, min(99.6, close))
+        self.now = boundary + 6
+        self.page.clock.set_system_time(self.dt())
+        for symbol in signals:
+            self.emit(symbol, 100)
+
+    def confirm_restart(self):
+        self.page.locator("#longRestart").click()
+        self.page.get_by_role("button", name="Confirm Restart", exact=True).click()
+
+    def test_restart_archives_both_pnl_outcomes_and_resets_the_portfolio(self):
+        self.page.set_viewport_size({"width": 390, "height": 844})
+        self.open_long()
+        self.page.evaluate("""async at => {
+            const { createBook, enter, exit } = await import('/long-only/portfolio.mjs');
+            const { marketCatalog } = await import('/algo/wire.mjs');
+            const { futures } = await import('/long-only/data.mjs');
+            const store = (await import('/long-only/store.mjs')).storageFor(1);
+            const book = createBook({ capital: 150000, baseMargin: 600, maxLevel: 3, drawdownLimit: 20 }, 'Paper', 'prior-session');
+            const spec = futures(marketCatalog, at).find(p => p.symbol === 'BTCUSD');
+            book.start = at - 1200;
+            for (const time of [at - 900, at - 720]) {
+                if (!enter(book, spec, { time, atr: 1, qualified: true, direction: 1 }, time, { reference: 100 }, 85).position) {
+                    throw Error('Invalid paper journal fixture');
+                }
+                exit(book, spec.symbol, 98, time + 3, 'ATR trailing stop', { isQuote: true });
+            }
+            await store.configureBook(book);
+        }""", self.now)
+        self.page.locator("#longStart").click()
+        expect(self.page.locator("#longStatus")).to_contain_text("Running · Watching closed")
+        self.short_workspace()
+        self.page.locator("#shortStart").click()
+        expect(self.page.locator("#shortStatus")).to_contain_text("Running · Watching closed")
+        short = self.saved_paper(-1)
+        expect(self.page.locator("#shortRestart")).to_have_count(0)
+        self.page.locator("#longWorkspace").click()
+        self.close_candle({"BTCUSD": 103, "ETHUSD": 103})
+        expect(self.page.locator("#longMetrics")).to_contain_text("2 / 10")
+        before = self.saved_paper()["book"]
+        self.assertEqual(before["level"], 1)
+        self.assertTrue(all(p["margin"] == 1200 for p in before["positions"].values()))
+
+        self.page.locator("#longRestart").click()
+        dialog = self.page.get_by_role("dialog", name="Restart Long Only Strategy?")
+        expect(dialog).to_contain_text("₹1,00,000 capital and ₹400 initial margin")
+        self.assertLessEqual(dialog.evaluate("node => node.getBoundingClientRect().width"), 390)
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        expect(dialog).not_to_be_visible()
+        self.assertEqual(self.saved_paper()["book"]["id"], before["id"])
+
+        self.now += 3
+        self.page.clock.set_system_time(self.dt())
+        self.emit("BTCUSD", 99)
+        self.emit("ETHUSD", 101)
+        expect(self.page.locator("#longPositions")).to_contain_text("100.99")
+        self.confirm_restart()
+        expect(self.page.locator("#longMetrics")).to_contain_text("0 / 10")
+        expect(self.page.locator("#longStatus")).to_contain_text("Running · Watching closed")
+        expect(self.page.locator("#longTrades")).to_contain_text("No completed trades")
+        saved = self.saved_paper()
+        new, archive = saved["book"], saved["runs"][0]
+        self.assertNotEqual(new["id"], before["id"])
+        self.assertEqual((new["config"]["capital"], new["config"]["baseMargin"]), (100000, 400))
+        self.assertEqual((new["config"]["maxLevel"], new["config"]["drawdownLimit"]), (3, 20))
+        self.assertEqual([new[k] for k in ("realized", "maxDrawdown", "fees", "level", "streak")], [0] * 5)
+        self.assertEqual((new["trades"], new["positions"], new["consumed"], new["lifecycle"]), ([], {}, {}, "running"))
+        self.assertTrue(all(row["equity"] == 100000 and row["drawdown"] == 0 for row in new["curve"]))
+        self.assertEqual((archive["id"], archive["start"], archive["end"]), (before["id"], before["start"], new["start"]))
+        self.assertLess(archive["realized"], 0)
+        self.assertEqual(len(archive["trades"]), 4)
+        exits = archive["trades"][-2:]
+        self.assertTrue(all(t["reason"] == "Strategy restart" and t["fees"] > 0 and t["gst"] > 0 for t in exits))
+        self.assertLess(exits[0]["net"], 0)
+        self.assertGreater(exits[1]["net"], 0)
+        self.assertEqual(self.saved_paper(-1)["book"]["id"], short["book"]["id"])
+        self.assertEqual(len(self.saved_paper(-1)["runs"]), len(short["runs"]))
+        self.assertEqual(len(self.sockets), 1)
+
+        self.page.get_by_text("Trading Session History", exact=True).click()
+        expect(self.page.locator("#longSessions")).to_contain_text(archive["id"])
+        self.page.get_by_role("button", name="View session report").click()
+        expect(self.page.locator("#longTrades")).to_contain_text("Strategy restart")
+        self.page.locator("#longReport").select_option("active")
+        self.close_candle({"BTCUSD": 96, "ETHUSD": 96})
+        expect(self.page.locator("#longMarkets")).to_contain_text("Bearish")
+        self.close_candle({"BTCUSD": 104})
+        expect(self.page.locator("#longPositions")).to_contain_text("BTCUSD", timeout=12000)
+        self.now += 3
+        self.page.clock.set_system_time(self.dt())
+        self.emit("BTCUSD", 106)
+        expect(self.page.locator("#longPositions")).to_contain_text("105.99")
+        self.confirm_restart()
+        expect(self.page.locator("#longPositions")).to_contain_text("No open paper positions")
+        saved = self.saved_paper()
+        self.assertEqual(len(saved["runs"]), 2)
+        self.assertGreater(next(b["realized"] for b in saved["runs"] if b["id"] == new["id"]), 0)
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.locator("#longWorkspace").click()
+        self.page.get_by_text("Trading Session History", exact=True).click()
+        expect(self.page.locator("#longSessions tbody tr")).to_have_count(2)
+        expect(self.page.locator("#longTrades")).to_contain_text("No completed trades")
+        self.assertEqual(self.saved_paper()["book"]["id"], saved["book"]["id"])
+        self.assertEqual(self.errors, [])
+
+    def test_restart_cancels_inflight_entry_and_ignores_the_old_crossover(self):
+        self.open_long()
+        self.page.locator("#longStart").click()
+        expect(self.page.locator("#longStatus")).to_contain_text("Running · Watching closed")
+        pattern = "https://api.india.delta.exchange/v2/l2orderbook/BTCUSD?*"
+        self.page.route(pattern, lambda route: None)
+        with self.page.expect_request(pattern):
+            self.close_candle({"BTCUSD": 103})
+        self.confirm_restart()
+        expect(self.page.locator("#longStatus")).to_contain_text("Running · Watching closed", timeout=12000)
+        saved = self.saved_paper()
+        self.assertEqual(len(saved["runs"]), 1)
+        self.assertEqual(saved["runs"][0]["trades"], [])
+        self.assertEqual(saved["book"]["positions"], {})
+        self.page.unroute(pattern)
+        self.emit("BTCUSD", 102)
+        self.page.clock.run_for(1800)
+        expect(self.page.locator("#longPositions")).to_contain_text("No open paper positions")
+        self.assertFalse(self.saved_paper()["book"]["consumed"])
+        self.assertEqual(len(self.sockets), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_restart_failure_keeps_both_positions_and_pauses_entries(self):
+        self.open_long()
+        self.page.locator("#longStart").click()
+        expect(self.page.locator("#longStatus")).to_contain_text("Running · Watching closed")
+        self.close_candle({"BTCUSD": 103, "ETHUSD": 103})
+        expect(self.page.locator("#longMetrics")).to_contain_text("2 / 10")
+        before = self.saved_paper()["book"]
+        self.now += 25
+        self.page.clock.set_system_time(self.dt())
+        self.emit("BTCUSD", 100)
+        self.confirm_restart()
+        expect(self.page.locator("#longStatus")).to_contain_text("No fresh executable bid for ETHUSD")
+        expect(self.page.locator("#longStatus")).to_contain_text("New entries remain paused")
+        saved = self.saved_paper()
+        self.assertEqual((saved["book"]["id"], saved["book"]["lifecycle"], saved["runs"]), (before["id"], "paused", []))
+        self.assertEqual(set(saved["book"]["positions"]), {"BTCUSD", "ETHUSD"})
+        self.assertEqual(saved["book"]["trades"], [])
+
+        self.emit("ETHUSD", 100)
+        self.page.evaluate("""() => {
+            const add = IDBObjectStore.prototype.add;
+            IDBObjectStore.prototype.add = function (...args) {
+                if (this.name === 'runs') throw new Error('Archive storage failure');
+                return add.apply(this, args);
+            };
+        }""")
+        self.confirm_restart()
+        expect(self.page.locator("#longStatus")).to_contain_text("Archive storage failure")
+        expect(self.page.locator("#longMetrics")).to_contain_text("2 / 10")
+        self.assertEqual(self.saved_paper()["book"]["id"], before["id"])
+        self.assertEqual(self.saved_paper()["runs"], [])
+        self.now += 2
+        self.page.clock.set_system_time(self.dt())
+        self.emit("BTCUSD", 94)
+        expect(self.page.locator("#longTrades")).to_contain_text("ATR trailing stop")
+        self.assertEqual(self.errors, [])
+
     def test_live_crossover_brackets_restore_on_reload_and_protect_after_pause(self):
         self.open_long()
         expect(self.page.locator("#longMarkets")).to_contain_text("20× leverage unavailable")

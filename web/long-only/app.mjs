@@ -22,6 +22,7 @@ function shortPanel() {
   const copy = byId("longWorkspacePane").cloneNode(true);
   copy.id = "shortWorkspacePane";
   copy.querySelector("h1").textContent = "Short Only Algo Trading";
+  for (const element of copy.querySelectorAll("[data-long-only]")) element.remove();
   for (const element of copy.querySelectorAll("[id], [aria-labelledby]")) {
     if (element.id) element.id = element.id.replace(/^long/, "short");
     const label = element.getAttribute("aria-labelledby");
@@ -36,7 +37,7 @@ async function mountStrategy(direction) {
   const { read, write, runs } = storageFor(direction);
 
   let config = { ...DEFAULTS }, reports = [], marketsLimit = 45, historyLimit = 50, worker, replayController;
-  let charts, curveKey, problem = "", renderPending = false;
+  let charts, curveKey, problem = "", renderPending = false, ready = false;
 
   function soon() {
     if (renderPending || $("WorkspacePane").hidden) return;
@@ -74,9 +75,10 @@ async function mountStrategy(direction) {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
-  function action(text, fn) {
+  function action(text, fn, disabled = false) {
     const button = node("button", text);
     button.type = "button";
+    button.disabled = disabled;
     button.addEventListener("click", fn);
     return button;
   }
@@ -120,11 +122,13 @@ async function mountStrategy(direction) {
     const b = paper.book, v = b ? totals(b) : { equity: config.capital, available: config.capital, used: 0, exposure: 0, count: 0, unrealized: 0 };
     $("Status").textContent = problem || paper.status;
     $("Start").textContent = paper.state === "stopped" ? "Start strategy" : "Resume strategy";
-    $("Start").disabled = paper.state === "running" || paper.starting || paper.storageFailed;
-    $("Pause").disabled = paper.state !== "running";
-    $("Stop").disabled = paper.state === "stopped" || paper.state === "draining";
-    $("Emergency").disabled = !v.count || !paper.release;
-    $("Reset").disabled = paper.state !== "stopped" || !!v.count;
+    const busy = paper.restarting || paper.configuring || paper.starting;
+    $("Start").disabled = busy || paper.state === "running" || paper.storageFailed;
+    $("Pause").disabled = busy || paper.state !== "running";
+    $("Stop").disabled = busy || paper.state === "stopped" || paper.state === "draining";
+    $("Emergency").disabled = busy || !v.count || !paper.release;
+    $("Reset").disabled = busy || paper.state !== "stopped" || !!v.count;
+    if (direction === 1) $("Restart").disabled = !ready || busy;
     metrics("Metrics", [["Starting capital", money(b?.config.capital ?? config.capital)], ["Equity", money(v.equity)],
       ["Available margin", money(v.available)], ["Used margin", money(v.used)], ["Exposure", money(v.exposure)],
       ["Realized net", money(b?.realized ?? 0)], ["Unrealized net", money(v.unrealized)], ["Trading fees", money(b?.fees ?? 0)],
@@ -140,7 +144,7 @@ async function mountStrategy(direction) {
         return [marketLink(p.symbol), time(p.entryTime), fmt(p.entry), fmt(price), exchangeSeconds() - p.time < 20 &&
           !paper.needsRepair ? "Current" : "Last observed", money(p.margin), p.leverage + "×", fmt(p.quantity), fmt(p.atr),
           fmt(p.distance), fmt(p.initialStop), fmt(p.stop), money(gross), money(gross - p.entryFee - p.entryGst - cost.fees - cost.gst - p.funding),
-          p.level, fmt(p.liquidation), action("Emergency close", () => emergency([p.symbol]))];
+          p.level, fmt(p.liquidation), action("Emergency close", () => emergency([p.symbol]), busy)];
       }), "No open paper positions.");
   }
 
@@ -150,6 +154,18 @@ async function mountStrategy(direction) {
       ...reports.map((b) => new Option(b.mode + " · " + time(b.start ?? b.curve[0]?.time) + " · " + b.trades.length + " trades", b.id))];
     $("Report").replaceChildren(...options);
     if (options.some((option) => option.value === existing)) $("Report").value = existing;
+    if (direction === 1) {
+      const sessions = reports.filter((book) => book.mode === "Paper").sort((a, b) =>
+        (b.end ?? b.curve.at(-1)?.time ?? 0) - (a.end ?? a.curve.at(-1)?.time ?? 0));
+      table("Sessions", ["Session ID", "Started (IST)", "Ended (IST)", "Final net P&L", "Trades", ""], sessions.map((book) => [
+        book.id, time(book.start ?? book.curve[0]?.time), time(book.end), book.fundingGaps ? "Pending funding" : money(book.realized),
+        book.trades.length, action("View session report", () => {
+          $("Report").value = book.id;
+          historyLimit = 50;
+          soon();
+        }),
+      ]), "No archived paper sessions.");
+    }
   }
 
   function selectedBook() {
@@ -286,6 +302,30 @@ async function mountStrategy(direction) {
   $("Pause").addEventListener("click", () => { problem = ""; paper.pause(); });
   $("Stop").addEventListener("click", () => { problem = ""; void paper.stop(); });
   $("Emergency").addEventListener("click", () => emergency(Object.keys(paper.book?.positions ?? {})));
+  if (direction === 1) {
+    const dialog = $("RestartDialog");
+    $("Restart").addEventListener("click", () => {
+      if (!ready || paper.restarting || dialog.open) return;
+      dialog.returnValue = "";
+      dialog.showModal();
+    });
+    dialog.addEventListener("close", async () => {
+      if (dialog.returnValue !== "restart" || paper.restarting) return;
+      $("Restart").disabled = true;
+      problem = "";
+      try {
+        const result = await paper.restart(config);
+        config = result.config;
+        if (result.archived) reports.push(result.archived);
+        historyLimit = 50;
+        selectReport("active");
+        fillSettings();
+      } catch (error) {
+        problem = "Restart failed · " + error.message + (paper.state === "paused" ? " New entries remain paused." : "");
+      }
+      soon();
+    });
+  }
   $("Reset").addEventListener("click", async () => {
     if (!confirm("Start a fresh paper portfolio? The current journal will be archived.")) return;
     try {
@@ -383,6 +423,7 @@ async function mountStrategy(direction) {
     selectReport();
     fillSettings();
   }
+  ready = true;
   soon();
 }
 const hasShortWorkspace = byId("shortWorkspace");

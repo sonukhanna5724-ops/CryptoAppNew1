@@ -19,9 +19,11 @@ function strategyStore(name, tables) {
     const storage = await open();
     return new Promise((resolve, reject) => {
       const tx = storage.transaction(tables, mode);
-      const request = operation(tx);
+      let request;
       tx.oncomplete = () => resolve(request?.result);
       tx.onabort = () => reject(tx.error ?? new Error("Storage transaction aborted"));
+      try { request = operation(tx); }
+      catch (error) { tx.abort(); reject(error); }
     });
   }
 

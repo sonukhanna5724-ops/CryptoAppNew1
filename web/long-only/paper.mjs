@@ -1,7 +1,7 @@
 import { aggregate3m, exchangeFx, minuteHistory } from "../algo/data.mjs";
 import { connection, exchangeSeconds as now, marketCatalog, watchAtr, wire } from "../algo/wire.mjs";
 import { orderDepth, confirmedHistory, fundingEstimate, futures, liveQuote, ratesFor } from "./data.mjs";
-import { STEP, WARMUP, closedSignal, floor, indicators, sideName } from "./strategy.mjs";
+import { DEFAULTS, STEP, WARMUP, closedSignal, floor, indicators, sideName } from "./strategy.mjs";
 import { adversePrice, applyFunding, createBook, enter, exit, onPrice, reconcileTradeFunding, sample, stopHit, trail } from "./portfolio.mjs";
 import { storageFor } from "./store.mjs";
 
@@ -9,6 +9,9 @@ const FRESH = 20;
 const sorted = (items) => [...items].sort((a, b) => a.symbol.localeCompare(b.symbol));
 const openPositions = (book) => Object.values(book?.positions ?? {});
 const exitQuote = (direction, quote) => direction === 1 ? quote.bid : quote.ask;
+const archiveSession = (book, end) => ({
+  ...book, start: book.start ?? book.curve[0]?.time ?? null, end, lifecycle: "archived",
+});
 
 async function pool(items, run) {
   let index = 0;
@@ -73,7 +76,7 @@ export class Paper {
   }
 
   async start(config, recover = false) {
-    if (this.starting) return;
+    if (this.starting || this.restarting || this.configuring) return;
     if (this.release) {
       this.state = recover ? "paused" : "running";
       this.entriesSince = now();
@@ -85,7 +88,7 @@ export class Paper {
     this.starting = true;
     try {
       if (!await this.claim()) throw new Error("Another terminal tab owns the " + this.side + " Only paper session.");
-      this.book = await this.store.read("state", "paper") ?? createBook(config, "Paper", crypto.randomUUID(), this.direction);
+      this.book = await this.store.read("state", "paper") ?? this.newSession(config);
       this.state = recover ? "paused" : "running";
       this.entriesSince = now();
       this.breakFeed("Checking market data…");
@@ -95,6 +98,12 @@ export class Paper {
       this.status = error.message;
       if (this.state === "stopped") { this.release?.(); this.release = null; }
     } finally { this.starting = false; this.render(); }
+  }
+
+  newSession(config, start = now()) {
+    const book = createBook(config, "Paper", crypto.randomUUID(), this.direction);
+    if (this.direction === 1) book.start = start;
+    return book;
   }
 
   catalog() {
@@ -136,7 +145,7 @@ export class Paper {
   }
 
   pause() {
-    if (this.state !== "stopped") {
+    if (!this.restarting && this.state !== "stopped") {
       this.state = "paused";
       this.status = "New entries paused · Protecting open positions";
       this.save();
@@ -145,7 +154,7 @@ export class Paper {
   }
 
   async stop() {
-    if (this.state === "stopped") return;
+    if (this.restarting || this.state === "stopped") return;
     this.state = "draining";
     this.watch();
     this.status = "Stopping · Open positions remain protected";
@@ -162,30 +171,114 @@ export class Paper {
     watchAtr(this.direction, [], []);
     this.status = "Paper strategy stopped";
     await this.save();
-    if (!this.storageFailed) { this.release?.(); this.release = null; }
+    if (!this.storageFailed && !this.restarting && this.state === "stopped") {
+      this.release?.();
+      this.release = null;
+    }
     this.render();
   }
 
   async configure(config, reset) {
+    if (this.restarting || this.configuring || this.starting) throw new Error("Wait for the current paper session operation to finish.");
     if (this.state !== "stopped" || openPositions(this.book).length) throw new Error("Stop the strategy and close all positions first.");
-    await this.persisted;
-    if (!await this.claim()) throw new Error("Another tab is editing this paper journal.");
+    this.configuring = true;
     try {
+      await this.persisted;
+      if (!await this.claim()) throw new Error("Another tab is editing this paper journal.");
       const original = await this.store.read("state", "paper");
       if (openPositions(original).length) throw new Error("Close all positions before changing settings.");
       if (!reset && original && config.capital !== original.config.capital) throw new Error("Reset the simulation to change starting capital.");
-      const snapshot = reset || !original ? createBook(config, "Paper", crypto.randomUUID(), this.direction) : { ...original, config, fx: null };
-      await this.store.configureBook(snapshot, reset ? original : null);
+      const snapshot = reset || !original ? this.newSession(config) : { ...original, config, fx: null };
+      const archived = reset && original && this.direction === 1 ? archiveSession(original, now()) : original;
+      await this.store.configureBook(snapshot, reset ? archived : null);
       this.book = snapshot;
       this.storageFailed = false;
     } finally {
       this.release?.();
       this.release = null;
+      this.configuring = false;
+      this.render();
+    }
+  }
+
+  async restart(config) {
+    if (this.direction !== 1) throw new Error("Restart Strategy is available for Long Only paper trading.");
+    if (this.restarting || this.starting || this.configuring) throw new Error("A paper session operation is already in progress.");
+    this.restarting = true;
+    this.status = "Restarting the Long Only paper strategy…";
+    this.render();
+    try {
+      const owned = !!this.release;
+      if (!owned && !await this.claim()) throw new Error("Another terminal tab owns the Long Only paper session. Use that tab to restart.");
+      this.state = "paused";
+      this.work?.abort();
+      await this.workDone;
+      await this.persisted;
+      if (!owned) {
+        this.book = await this.store.read("state", "paper");
+        this.catalog();
+        if (openPositions(this.book).length) this.breakFeed("Checking the restored paper positions…");
+      }
+      if (this.book && this.book.mode !== "Paper") throw new Error("Only a paper session can be restarted.");
+      this.storageFailed = false;
+      await this.save();
+      if (this.storageFailed) throw new Error("Could not save the paused session.");
+      this.deliver();
+      const at = now();
+      const due = openPositions(this.book).some((p) => p.spec.perpetual && p.fundingThrough + p.spec.fundingStep <= at);
+      if (due || this.book?.fundingGaps) await this.settle(at, AbortSignal.timeout(20000));
+
+      this.deliver();
+      this.committingRestart = true;
+      await this.persisted;
+      if (this.storageFailed) throw new Error("Could not save the current session.");
+      const end = now();
+      const positions = sorted(openPositions(this.book));
+      if (positions.length && (!connection || this.needsRepair)) throw new Error("Wait for market data and position recovery before restarting.");
+      const archived = this.book ? archiveSession(structuredClone(this.book), end) : null;
+      for (const position of positions) {
+        const quote = this.quotes.get(position.symbol);
+        if (!quote || Math.abs(end - quote.time) >= FRESH || !(quote.bid > 0)) {
+          throw new Error("No fresh executable bid for " + position.symbol + ".");
+        }
+        if (!exit(archived, position.symbol, quote.bid, end, "Strategy restart", { isQuote: true })) {
+          throw new Error("Could not close the paper position for " + position.symbol + ".");
+        }
+      }
+      if (archived?.fundingGaps) throw new Error("Wait for confirmed funding before archiving the session.");
+      if (archived) sample(archived, end);
+      const next = this.newSession({ ...(this.book?.config ?? config), capital: DEFAULTS.capital, baseMargin: DEFAULTS.baseMargin }, end);
+      next.lifecycle = "running";
+      sample(next, end);
+      await this.store.configureBook(next, archived);
+
+      this.book = next;
+      this.generation++;
+      this.signals.clear();
+      this.stagedTicks = [];
+      this.entriesSince = Math.floor(now()) + 1;
+      this.retryAt = this.fundingRetry = this.nextSample = 0;
+      this.state = "running";
+      this.status = "Checking market data for the new session…";
+      this.catalog();
+      return { config: next.config, archived };
+    } catch (error) {
+      if (this.release && !this.book) {
+        this.state = "stopped";
+        this.release();
+        this.release = null;
+      }
+      throw error;
+    } finally {
+      this.committingRestart = false;
+      this.restarting = false;
+      this.deliver();
       this.render();
     }
   }
 
   emergency(symbols) {
+    if (this.restarting) throw new Error("Wait for the restart to finish.");
     if (!this.release || this.needsRepair) throw new Error("Wait for the feed and gap checks before an emergency paper exit.");
     this.deliver();
     for (const symbol of [...symbols].sort()) {
@@ -225,7 +318,7 @@ export class Paper {
   deliver() {
     clearTimeout(this.tickTimer);
     this.tickTimer = null;
-    if (!this.book || !connection || this.needsRepair) return;
+    if (this.committingRestart || !this.book || !connection || this.needsRepair) return;
     const ticks = this.stagedTicks.splice(0).sort((a, b) => a.time - b.time || a.symbol.localeCompare(b.symbol));
     let exited = false;
     for (const tick of ticks) {
@@ -246,7 +339,7 @@ export class Paper {
   }
 
   async poll() {
-    if (this.state === "stopped" || this.work || !connection || document.hidden) return;
+    if (this.state === "stopped" || this.restarting || this.work || !connection || document.hidden) return;
     if (!this.universe?.length && !openPositions(this.book).length) return;
     const at = now();
     if (at < (this.retryAt ?? 0)) return;
@@ -254,6 +347,8 @@ export class Paper {
     const controller = new AbortController(), { signal } = controller;
     const generation = this.generation;
     this.work = controller;
+    let done;
+    this.workDone = new Promise((resolve) => { done = resolve; });
     try {
       if (this.needsRepair) {
         await this.recover(at, signal);
@@ -261,6 +356,7 @@ export class Paper {
         this.needsRepair = false;
         this.deliver();
       }
+      if (!this.book) return;
       const outstanding = openPositions(this.book).some((p) => p.spec.perpetual && p.fundingThrough + p.spec.fundingStep <= at);
       if ((outstanding || this.book.fundingGaps) && at >= (this.fundingRetry ?? 0)) {
         this.fundingRetry = at + 35;
@@ -293,6 +389,7 @@ export class Paper {
       }
     } finally {
       if (this.work === controller) this.work = null;
+      done();
       if (generation === this.generation) this.render();
     }
   }

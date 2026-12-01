@@ -6,3 +6,6 @@
 .long-only input[type="search"] { max-width: 13rem; }
 .long-curves { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 1rem; }
 .long-chart { height: 220px; }
+.long-restart-dialog { box-sizing: border-box; width: min(30rem, calc(100vw - 2rem)); color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: .7rem; padding: 1.2rem; }
+.long-restart-dialog::backdrop { background: rgb(0 0 0 / .55); }
+.long-restart-dialog h2 { margin: 0; }
