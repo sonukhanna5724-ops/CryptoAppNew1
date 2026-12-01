@@ -2,7 +2,7 @@ import { aggregate3m, exchangeFx, minuteHistory } from "../algo/data.mjs";
 import { connection, exchangeSeconds as now, marketCatalog, watchAtr, wire } from "../algo/wire.mjs";
 import { orderDepth, confirmedHistory, fundingEstimate, futures, liveQuote, ratesFor } from "./data.mjs";
 import { DEFAULTS, STEP, WARMUP, closedSignal, floor, indicators, sideName } from "./strategy.mjs";
-import { adversePrice, applyFunding, createBook, enter, exit, onPrice, reconcileTradeFunding, sample, stopHit, trail } from "./portfolio.mjs";
+import { adversePrice, applyFunding, createBook, enter, exit, onPrice, pendingFundingTimes, reconcileTradeFunding, sample, stopHit, trail } from "./portfolio.mjs";
 import { storageFor } from "./store.mjs";
 
 const FRESH = 20;
@@ -223,10 +223,11 @@ export class Paper {
       this.storageFailed = false;
       await this.save();
       if (this.storageFailed) throw new Error("Could not save the paused session.");
-      this.deliver();
-      const at = now();
-      const due = openPositions(this.book).some((p) => p.spec.perpetual && p.fundingThrough + p.spec.fundingStep <= at);
-      if (due || this.book?.fundingGaps) await this.settle(at, AbortSignal.timeout(20000));
+      if (connection && this.needsRepair && openPositions(this.book).length) {
+        const generation = this.generation;
+        await this.recover(now(), AbortSignal.timeout(20000), { includeFunding: false });
+        if (connection && generation === this.generation) this.needsRepair = false;
+      }
 
       this.deliver();
       this.committingRestart = true;
@@ -245,8 +246,12 @@ export class Paper {
           throw new Error("Could not close the paper position for " + position.symbol + ".");
         }
       }
-      if (archived?.fundingGaps) throw new Error("Wait for confirmed funding before archiving the session.");
-      if (archived) sample(archived, end);
+      if (archived) {
+        for (const trade of archived.trades) {
+          if (trade.incompleteFunding) trade.pendingFunding = pendingFundingTimes(trade);
+        }
+        sample(archived, end);
+      }
       const next = this.newSession({ ...(this.book?.config ?? config), capital: DEFAULTS.capital, baseMargin: DEFAULTS.baseMargin }, end);
       next.lifecycle = "running";
       sample(next, end);
@@ -483,7 +488,7 @@ export class Paper {
     this.book.events.push({ time: now(), type: reason, symbol });
   }
 
-  async recover(at, signal) {
+  async recover(at, signal, { includeFunding = true } = {}) {
     const positions = openPositions(this.book);
     if (!positions.length) return;
     const end = Math.floor(at / 60) * 60, events = [];
@@ -494,7 +499,7 @@ export class Paper {
       const bars = await minuteHistory(p.spec, start, end, signal);
       if (at - p.time > 3 * 86400 || bars.length !== Math.max(0, (end - start) / 60)) gapCount++;
       const exact = new Map(bars.map((bar) => [bar.time, bar]));
-      if (p.spec.perpetual && p.fundingThrough + p.spec.fundingStep <= end) {
+      if (includeFunding && p.spec.perpetual && p.fundingThrough + p.spec.fundingStep <= end) {
         const settled = await ratesFor(p.spec, p.fundingThrough, end, signal);
         for (let time = p.fundingThrough + p.spec.fundingStep; time <= end; time += p.spec.fundingStep) {
           const rate = settled.get(time), mark = exact.get(time - 60)?.close;

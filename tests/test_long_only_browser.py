@@ -37,6 +37,7 @@ class LongOnlyBrowserTest(unittest.TestCase):
         self.page = self.context.new_page()
         self.now = 1796558400 // 180 * 180 + 95
         self.changed = {}
+        self.funding_rates, self.funding_unavailable = {}, False
         self.commands, self.sockets, self.errors = [], [], []
         self.page.clock.install(time=self.dt())
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
@@ -63,7 +64,15 @@ class LongOnlyBrowserTest(unittest.TestCase):
             start, end = int(params["start"][0]), int(params["end"][0])
             step = NATIVE.get(label, 3600)
             result = []
-            if not symbol.startswith("FUNDING:"):
+            if symbol.startswith("FUNDING:"):
+                if self.funding_unavailable:
+                    route.fulfill(status=503, json={"success": False}, headers={"Access-Control-Allow-Origin": "*"})
+                    return
+                for (instrument, settled_at), percent in self.funding_rates.items():
+                    ts = settled_at - 3600
+                    if instrument == symbol and start <= ts <= min(end, self.now):
+                        result.append(dict(time=ts, open=percent, high=percent, low=percent, close=percent, volume=None))
+            else:
                 for ts in range((start + step - 1) // step * step, min(end, self.now) + 1, step):
                     close, low, *high = self.changed.get((symbol, label, ts), (100, 99.6))
                     result.append({"time": ts, "open": 100, "high": high[0] if high else max(100.4, close), "low": low,
@@ -228,6 +237,85 @@ class LongOnlyBrowserTest(unittest.TestCase):
         expect(self.page.locator("#longPositions")).to_contain_text("No open paper positions")
         self.assertFalse(self.saved_paper()["book"]["consumed"])
         self.assertEqual(len(self.sockets), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_restart_archives_open_and_closed_trades_with_pending_funding(self):
+        interval = 28800
+        latest = self.now // interval * interval
+        self.now = latest + 95
+        self.page.clock.set_system_time(self.dt())
+        self.funding_unavailable = True
+        self.open_long()
+        self.page.evaluate("""async ({ latest, interval }) => {
+            const { createBook, enter, exit, applyFunding } = await import('/long-only/portfolio.mjs');
+            const { marketCatalog } = await import('/algo/wire.mjs');
+            const { futures } = await import('/long-only/data.mjs');
+            const store = (await import('/long-only/store.mjs')).storageFor(1);
+            const book = createBook({ capital: 150000, baseMargin: 600, maxLevel: 3 }, 'Paper', 'funding-archive');
+            const btcTime = latest - interval * 2 - 180;
+            const ethTime = latest - interval - 180;
+            book.start = btcTime - 180;
+            for (const [symbol, time] of [['BTCUSD', btcTime], ['ETHUSD', ethTime]]) {
+                const spec = futures(marketCatalog, time).find((item) => item.symbol === symbol);
+                const result = enter(book, spec, { time, atr: 1, qualified: true, direction: 1 }, time, { reference: 100 }, 85);
+                if (!result.position) throw Error(symbol + ': ' + result.reason);
+                if (symbol === 'BTCUSD') applyFunding(book, symbol, latest - interval * 2, .001, 100, latest);
+            }
+            exit(book, 'ETHUSD', 99, latest - interval + 60, 'Manual emergency exit', { isQuote: true });
+            await store.configureBook(book);
+        }""", {"latest": latest, "interval": interval})
+        self.page.locator("#longStart").click()
+        expect(self.page.locator("#longStatus")).to_contain_text("Waiting for market recovery", timeout=15000)
+        self.emit("BTCUSD", 101)
+        expect(self.page.locator("#longMarkets")).to_contain_text("101")
+        old = self.saved_paper()["book"]
+        self.assertGreater(old["funding"], 0)
+        self.assertEqual(old["fundingGaps"], 1)
+        self.confirm_restart()
+        expect(self.page.locator("#longStatus")).to_contain_text("Running · Watching closed", timeout=15000)
+        expect(self.page.locator("#longMetrics")).to_contain_text("0 / 10")
+        saved = self.saved_paper()
+        current, archive = saved["book"], saved["runs"][0]
+        self.assertNotEqual(current["id"], old["id"])
+        self.assertEqual((current["config"]["capital"], current["config"]["baseMargin"]), (100000, 400))
+        self.assertEqual([current[k] for k in ("funding", "fundingGaps", "realized", "fees", "level", "streak")], [0] * 6)
+        self.assertEqual((current["positions"], current["trades"], current["consumed"]), ({}, [], {}))
+        self.assertEqual((archive["id"], archive["funding"], archive["fundingGaps"], archive["positions"]),
+                         (old["id"], old["funding"], 2, {}))
+        eth, btc = archive["trades"]
+        self.assertEqual((btc["symbol"], btc["reason"], btc["exit"]), ("BTCUSD", "Strategy restart", 100.95))
+        self.assertEqual((eth["pendingFunding"], btc["pendingFunding"]), ([latest - interval], [latest - interval, latest]))
+        self.assertEqual((eth["net"], btc["net"]), (None, None))
+        self.assertGreater(btc["fees"], 0)
+        self.assertEqual(len(self.sockets), 1)
+
+        self.page.get_by_text("Trading Session History", exact=True).click()
+        history = self.page.locator("#longSessions")
+        expect(history).to_contain_text("Pending funding")
+        expect(history).to_contain_text("Funding data was unavailable")
+        self.funding_unavailable = False
+        self.funding_rates[("FUNDING:BTCUSD", latest)] = .2
+        history.get_by_role("button", name="Reconcile funding", exact=True).click()
+        expect(history).to_contain_text("Some funding is still pending")
+        partial = self.saved_paper()["runs"][0]
+        self.assertEqual(partial["trades"][1]["pendingFunding"], [latest - interval])
+        self.assertAlmostEqual(partial["funding"], archive["funding"] + .002 * 100 * btc["units"])
+        self.assertEqual(partial["trades"][1]["net"], None)
+
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.locator("#longWorkspace").click()
+        self.page.get_by_text("Trading Session History", exact=True).click()
+        self.funding_rates[("FUNDING:BTCUSD", latest - interval)] = .1
+        self.funding_rates[("FUNDING:ETHUSD", latest - interval)] = -.1
+        history.get_by_role("button", name="Reconcile funding", exact=True).click()
+        expect(history).to_contain_text("Archived funding reconciled")
+        reconciled = self.saved_paper()
+        final = reconciled["runs"][0]
+        self.assertEqual(final["fundingGaps"], 0)
+        self.assertTrue(all(not t["pendingFunding"] and t["net"] is not None for t in final["trades"]))
+        self.assertAlmostEqual(final["funding"], partial["funding"] + .001 * 100 * (btc["units"] - eth["units"]))
+        self.assertEqual(reconciled["book"]["id"], current["id"])
+        self.assertEqual([reconciled["book"][k] for k in ("funding", "realized", "level", "streak")], [0] * 4)
         self.assertEqual(self.errors, [])
 
     def test_restart_failure_keeps_both_positions_and_pauses_entries(self):

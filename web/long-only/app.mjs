@@ -5,6 +5,7 @@ import { futures } from "./data.mjs";
 import { DEFAULTS, configOf, sideName } from "./strategy.mjs";
 import { margin, totals, estimateExit, charges } from "./portfolio.mjs";
 import { Paper } from "./paper.mjs";
+import { checkArchivedFunding } from "./archived-funding.mjs";
 import { csv, storageFor } from "./store.mjs";
 
 const byId = (id) => document.getElementById(id);
@@ -38,6 +39,7 @@ async function mountStrategy(direction) {
 
   let config = { ...DEFAULTS }, reports = [], marketsLimit = 45, historyLimit = 50, worker, replayController;
   let charts, curveKey, problem = "", renderPending = false, ready = false;
+  const fundingChecks = new Map();
 
   function soon() {
     if (renderPending || $("WorkspacePane").hidden) return;
@@ -157,15 +159,25 @@ async function mountStrategy(direction) {
     if (direction === 1) {
       const sessions = reports.filter((book) => book.mode === "Paper").sort((a, b) =>
         (b.end ?? b.curve.at(-1)?.time ?? 0) - (a.end ?? a.curve.at(-1)?.time ?? 0));
-      table("Sessions", ["Session ID", "Started (IST)", "Ended (IST)", "Final net P&L", "Trades", ""], sessions.map((book) => [
+      table("Sessions", ["Session ID", "Started (IST)", "Ended (IST)", "Final net P&L", "Trades", "", "Funding reconciliation"], sessions.map((book) => [
         book.id, time(book.start ?? book.curve[0]?.time), time(book.end), book.fundingGaps ? "Pending funding" : money(book.realized),
         book.trades.length, action("View session report", () => {
           $("Report").value = book.id;
           historyLimit = 50;
           soon();
         }),
+        fundingAction(book),
       ]), "No archived paper sessions.");
     }
+  }
+
+  function fundingAction(book) {
+    const check = fundingChecks.get(book.id);
+    if (!book.fundingGaps) return check?.message ?? "—";
+    const controls = node("div");
+    controls.append(action("Reconcile funding", () => void reconcileArchive(book.id), check?.busy));
+    if (check?.message) controls.append(node("p", check.message));
+    return controls;
   }
 
   function selectedBook() {
@@ -213,6 +225,10 @@ async function mountStrategy(direction) {
     const note = [];
     if (b?.mode === "Backtest") note.push(b.checkedMarkets + " eligible contracts · " + b.missingBars + " missing closed candles");
     if (b?.fundingGaps) note.push("Net results exclude trades awaiting confirmed funding and any later trade in the closing sequence");
+    if (direction === 1 && b && $("Report").value !== "active" && b.mode === "Paper") {
+      const check = fundingChecks.get(b.id);
+      if (check?.message) note.push(check.message);
+    }
     if (b?.priceGaps) note.push("Price gaps affected open positions; results are incomplete");
     if (Object.keys(b?.positions ?? {}).length) note.push(Object.keys(b.positions).length + " positions open; realized metrics exclude them");
     $("ReportNote").textContent = note.join(" · ");
@@ -302,6 +318,24 @@ async function mountStrategy(direction) {
   $("Pause").addEventListener("click", () => { problem = ""; paper.pause(); });
   $("Stop").addEventListener("click", () => { problem = ""; void paper.stop(); });
   $("Emergency").addEventListener("click", () => emergency(Object.keys(paper.book?.positions ?? {})));
+  async function reconcileArchive(id) {
+    if (fundingChecks.get(id)?.busy) return;
+    fundingChecks.set(id, { busy: true, message: "Checking archived funding…" });
+    selectReport();
+    soon();
+    try {
+      const { book, incompleteCheck } = await checkArchivedFunding(id);
+      reports = reports.map((report) => report.id === id ? book : report);
+      const message = book.fundingGaps ? (incompleteCheck ? "Funding data was unavailable for some intervals. Retry later." :
+        "Some funding is still pending. Retry after Delta publishes it.") : "Archived funding reconciled.";
+      fundingChecks.set(id, { message });
+    } catch (error) {
+      fundingChecks.set(id, { message: error.message });
+    }
+    selectReport();
+    soon();
+  }
+
   if (direction === 1) {
     const dialog = $("RestartDialog");
     $("Restart").addEventListener("click", () => {
@@ -320,6 +354,7 @@ async function mountStrategy(direction) {
         historyLimit = 50;
         selectReport("active");
         fillSettings();
+        if (result.archived?.fundingGaps) void reconcileArchive(result.archived.id);
       } catch (error) {
         problem = "Restart failed · " + error.message + (paper.state === "paused" ? " New entries remain paused." : "");
       }

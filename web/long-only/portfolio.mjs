@@ -246,6 +246,39 @@ export function reconcileTradeFunding(book, id, settlements) {
   return true;
 }
 
+export function pendingFundingTimes(trade) {
+  if (!trade.incompleteFunding) return [];
+  if (trade.pendingFunding) return trade.pendingFunding;
+  const step = trade.spec.fundingStep, times = [];
+  if (!Number.isSafeInteger(step) || step <= 0) return times;
+  for (let at = trade.fundingThrough + step; at <= trade.exitTime; at += step) times.push(at);
+  return times;
+}
+
+export function reconcileArchivedTradeFunding(book, trade, settlements) {
+  if (book.mode !== "Paper" || book.direction === -1 || !trade.incompleteFunding) return false;
+  const pending = pendingFundingTimes(trade);
+  let adjustment = 0;
+  const unresolved = pending.filter((at) => {
+    const item = settlements.get(at);
+    if (!Number.isFinite(item?.rate) || !Number.isFinite(item.mark) || !(item.mark > 0)) return true;
+    adjustment += trade.direction * item.rate * item.mark * trade.units;
+    return false;
+  });
+  if (unresolved.length === pending.length) return false;
+  trade.pendingFunding = unresolved;
+  trade.funding += adjustment;
+  book.funding += adjustment;
+  const step = trade.spec.fundingStep;
+  trade.fundingThrough = unresolved.length ? unresolved[0] - step : Math.floor(trade.exitTime / step) * step;
+  if (!unresolved.length) {
+    trade.incompleteFunding = false;
+    book.fundingGaps--;
+    finishTrades(book);
+  }
+  return true;
+}
+
 export function onPrice(book, symbol, price, time, flags = {}) {
   const p = book.positions[symbol];
   if (!p || time < p.time || !(price > 0)) return null;
