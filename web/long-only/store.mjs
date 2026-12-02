@@ -64,7 +64,7 @@ export function csv(book) {
     "margin", "leverage", "quantity", "atr", "distance", "initialStop", "trailing", "stop", "liquidation",
     "gross", "fees", "gst", "slippage", "funding", "net", "level", "entryStreak", "exitStreak",
     "cumulative", "reason", "reconstructed", "incompleteFunding"];
-  if (book.mode === "Paper" && book.direction !== -1 && book.trades.some((trade) => trade.pendingFunding)) fields.push("pendingFunding");
+  if (book.mode === "Paper" && book.trades.some((trade) => trade.pendingFunding)) fields.push("pendingFunding");
   function cell(value) {
     let text = value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
     if (typeof value === "string" && /^[\s]*[=+\-@]/.test(text)) text = "'" + text;

@@ -23,12 +23,15 @@ function shortPanel() {
   const copy = byId("longWorkspacePane").cloneNode(true);
   copy.id = "shortWorkspacePane";
   copy.querySelector("h1").textContent = "Short Only Algo Trading";
-  for (const element of copy.querySelectorAll("[data-long-only]")) element.remove();
-  for (const element of copy.querySelectorAll("[id], [aria-labelledby]")) {
+  for (const element of copy.querySelectorAll("[id], [aria-labelledby], [aria-describedby]")) {
     if (element.id) element.id = element.id.replace(/^long/, "short");
-    const label = element.getAttribute("aria-labelledby");
-    if (label) element.setAttribute("aria-labelledby", label.replace(/^long/, "short"));
+    for (const attribute of ["aria-labelledby", "aria-describedby"]) {
+      const reference = element.getAttribute(attribute);
+      if (reference) element.setAttribute(attribute, reference.replace(/^long/, "short"));
+    }
   }
+  copy.querySelector("#shortRestartTitle").textContent = "Restart Short Only Strategy?";
+  copy.querySelector("#shortRestartNotice").textContent = "All existing paper-trading positions will be closed, and the current trading session will be archived. The strategy will automatically restart with INR 100,000 capital, INR 400 initial margin and 20x leverage. Pending funding confirmations will not block the restart.";
   byId("longWorkspacePane").after(copy);
 }
 
@@ -130,7 +133,7 @@ async function mountStrategy(direction) {
     $("Stop").disabled = busy || paper.state === "stopped" || paper.state === "draining";
     $("Emergency").disabled = busy || !v.count || !paper.release;
     $("Reset").disabled = busy || paper.state !== "stopped" || !!v.count;
-    if (direction === 1) $("Restart").disabled = !ready || busy;
+    $("Restart").disabled = !ready || busy;
     metrics("Metrics", [["Starting capital", money(b?.config.capital ?? config.capital)], ["Equity", money(v.equity)],
       ["Available margin", money(v.available)], ["Used margin", money(v.used)], ["Exposure", money(v.exposure)],
       ["Realized net", money(b?.realized ?? 0)], ["Unrealized net", money(v.unrealized)], ["Trading fees", money(b?.fees ?? 0)],
@@ -156,19 +159,18 @@ async function mountStrategy(direction) {
       ...reports.map((b) => new Option(b.mode + " · " + time(b.start ?? b.curve[0]?.time) + " · " + b.trades.length + " trades", b.id))];
     $("Report").replaceChildren(...options);
     if (options.some((option) => option.value === existing)) $("Report").value = existing;
-    if (direction === 1) {
-      const sessions = reports.filter((book) => book.mode === "Paper").sort((a, b) =>
-        (b.end ?? b.curve.at(-1)?.time ?? 0) - (a.end ?? a.curve.at(-1)?.time ?? 0));
-      table("Sessions", ["Session ID", "Started (IST)", "Ended (IST)", "Final net P&L", "Trades", "", "Funding reconciliation"], sessions.map((book) => [
-        book.id, time(book.start ?? book.curve[0]?.time), time(book.end), book.fundingGaps ? "Pending funding" : money(book.realized),
-        book.trades.length, action("View session report", () => {
-          $("Report").value = book.id;
-          historyLimit = 50;
-          soon();
-        }),
-        fundingAction(book),
-      ]), "No archived paper sessions.");
-    }
+    const sessions = reports.filter((book) => book.mode === "Paper").sort((a, b) =>
+      (b.end ?? b.curve.at(-1)?.time ?? 0) - (a.end ?? a.curve.at(-1)?.time ?? 0));
+    const pending = direction === -1 ? "Provisional · Pending funding" : "Pending funding";
+    table("Sessions", ["Session ID", "Started (IST)", "Ended (IST)", "Final net P&L", "Trades", "", "Funding reconciliation"], sessions.map((book) => [
+      book.id, time(book.start ?? book.curve[0]?.time), time(book.end), book.fundingGaps ? pending : money(book.realized),
+      book.trades.length, action("View session report", () => {
+        $("Report").value = book.id;
+        historyLimit = 50;
+        soon();
+      }),
+      fundingAction(book),
+    ]), "No archived paper sessions.");
   }
 
   function fundingAction(book) {
@@ -225,7 +227,7 @@ async function mountStrategy(direction) {
     const note = [];
     if (b?.mode === "Backtest") note.push(b.checkedMarkets + " eligible contracts · " + b.missingBars + " missing closed candles");
     if (b?.fundingGaps) note.push("Net results exclude trades awaiting confirmed funding and any later trade in the closing sequence");
-    if (direction === 1 && b && $("Report").value !== "active" && b.mode === "Paper") {
+    if (b && $("Report").value !== "active" && b.mode === "Paper") {
       const check = fundingChecks.get(b.id);
       if (check?.message) note.push(check.message);
     }
@@ -324,7 +326,7 @@ async function mountStrategy(direction) {
     selectReport();
     soon();
     try {
-      const { book, incompleteCheck } = await checkArchivedFunding(id);
+      const { book, incompleteCheck } = await checkArchivedFunding(id, direction);
       reports = reports.map((report) => report.id === id ? book : report);
       const message = book.fundingGaps ? (incompleteCheck ? "Funding data was unavailable for some intervals. Retry later." :
         "Some funding is still pending. Retry after Delta publishes it.") : "Archived funding reconciled.";
@@ -336,31 +338,29 @@ async function mountStrategy(direction) {
     soon();
   }
 
-  if (direction === 1) {
-    const dialog = $("RestartDialog");
-    $("Restart").addEventListener("click", () => {
-      if (!ready || paper.restarting || dialog.open) return;
-      dialog.returnValue = "";
-      dialog.showModal();
-    });
-    dialog.addEventListener("close", async () => {
-      if (dialog.returnValue !== "restart" || paper.restarting) return;
-      $("Restart").disabled = true;
-      problem = "";
-      try {
-        const result = await paper.restart(config);
-        config = result.config;
-        if (result.archived) reports.push(result.archived);
-        historyLimit = 50;
-        selectReport("active");
-        fillSettings();
-        if (result.archived?.fundingGaps) void reconcileArchive(result.archived.id);
-      } catch (error) {
-        problem = "Restart failed · " + error.message + (paper.state === "paused" ? " New entries remain paused." : "");
-      }
-      soon();
-    });
-  }
+  const dialog = $("RestartDialog");
+  $("Restart").addEventListener("click", () => {
+    if (!ready || paper.restarting || dialog.open) return;
+    dialog.returnValue = "";
+    dialog.showModal();
+  });
+  dialog.addEventListener("close", async () => {
+    if (dialog.returnValue !== "restart" || paper.restarting) return;
+    $("Restart").disabled = true;
+    problem = "";
+    try {
+      const result = await paper.restart(config);
+      config = result.config;
+      if (result.archived) reports.push(result.archived);
+      historyLimit = 50;
+      selectReport("active");
+      fillSettings();
+      if (result.archived?.fundingGaps) void reconcileArchive(result.archived.id);
+    } catch (error) {
+      problem = "Restart failed · " + error.message + (paper.state === "paused" ? " New entries remain paused." : "");
+    }
+    soon();
+  });
   $("Reset").addEventListener("click", async () => {
     if (!confirm("Start a fresh paper portfolio? The current journal will be archived.")) return;
     try {

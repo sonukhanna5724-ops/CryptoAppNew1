@@ -101,9 +101,7 @@ export class Paper {
   }
 
   newSession(config, start = now()) {
-    const book = createBook(config, "Paper", crypto.randomUUID(), this.direction);
-    if (this.direction === 1) book.start = start;
-    return book;
+    return { ...createBook(config, "Paper", crypto.randomUUID(), this.direction), start };
   }
 
   catalog() {
@@ -189,8 +187,8 @@ export class Paper {
       if (openPositions(original).length) throw new Error("Close all positions before changing settings.");
       if (!reset && original && config.capital !== original.config.capital) throw new Error("Reset the simulation to change starting capital.");
       const snapshot = reset || !original ? this.newSession(config) : { ...original, config, fx: null };
-      const archived = reset && original && this.direction === 1 ? archiveSession(original, now()) : original;
-      await this.store.configureBook(snapshot, reset ? archived : null);
+      const archived = reset && original ? archiveSession(original, now()) : null;
+      await this.store.configureBook(snapshot, archived);
       this.book = snapshot;
       this.storageFailed = false;
     } finally {
@@ -202,14 +200,13 @@ export class Paper {
   }
 
   async restart(config) {
-    if (this.direction !== 1) throw new Error("Restart Strategy is available for Long Only paper trading.");
     if (this.restarting || this.starting || this.configuring) throw new Error("A paper session operation is already in progress.");
     this.restarting = true;
-    this.status = "Restarting the Long Only paper strategy…";
+    this.status = "Restarting the " + this.side + " Only paper strategy…";
     this.render();
     try {
       const owned = !!this.release;
-      if (!owned && !await this.claim()) throw new Error("Another terminal tab owns the Long Only paper session. Use that tab to restart.");
+      if (!owned && !await this.claim()) throw new Error("Another terminal tab owns the " + this.side + " Only paper session. Use that tab to restart.");
       this.state = "paused";
       this.work?.abort();
       await this.workDone;
@@ -219,7 +216,9 @@ export class Paper {
         this.catalog();
         if (openPositions(this.book).length) this.breakFeed("Checking the restored paper positions…");
       }
-      if (this.book && this.book.mode !== "Paper") throw new Error("Only a paper session can be restarted.");
+      if (this.book && (this.book.mode !== "Paper" || (this.book.direction ?? 1) !== this.direction)) {
+        throw new Error("Only this strategy's paper session can be restarted.");
+      }
       this.storageFailed = false;
       await this.save();
       if (this.storageFailed) throw new Error("Could not save the paused session.");
@@ -239,10 +238,12 @@ export class Paper {
       const archived = this.book ? archiveSession(structuredClone(this.book), end) : null;
       for (const position of positions) {
         const quote = this.quotes.get(position.symbol);
-        if (!quote || Math.abs(end - quote.time) >= FRESH || !(quote.bid > 0)) {
-          throw new Error("No fresh executable bid for " + position.symbol + ".");
+        const price = quote && exitQuote(this.direction, quote);
+        if (!(price > 0) || Math.abs(end - quote.time) >= FRESH) {
+          const side = this.direction === 1 ? "bid" : "ask";
+          throw new Error("No fresh executable " + side + " for " + position.symbol + ".");
         }
-        if (!exit(archived, position.symbol, quote.bid, end, "Strategy restart", { isQuote: true })) {
+        if (!exit(archived, position.symbol, price, end, "Strategy restart", { isQuote: true })) {
           throw new Error("Could not close the paper position for " + position.symbol + ".");
         }
       }

@@ -256,7 +256,7 @@ export function pendingFundingTimes(trade) {
 }
 
 export function reconcileArchivedTradeFunding(book, trade, settlements) {
-  if (book.mode !== "Paper" || book.direction === -1 || !trade.incompleteFunding) return false;
+  if (book.mode !== "Paper" || (book.direction ?? 1) !== trade.direction || !trade.incompleteFunding) return false;
   const pending = pendingFundingTimes(trade);
   let adjustment = 0;
   const unresolved = pending.filter((at) => {

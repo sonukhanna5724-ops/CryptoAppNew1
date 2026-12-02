@@ -213,11 +213,11 @@
       <button type="button" id="longStart">Start strategy</button>
       <button type="button" id="longPause">Pause new entries</button>
       <button type="button" id="longStop">Stop safely</button>
-      <button type="button" id="longRestart" data-long-only disabled>Restart Strategy</button>
+      <button type="button" id="longRestart" disabled>Restart Strategy</button>
       <button type="button" id="longEmergency">Emergency close all</button>
       <button type="button" id="longReset">Reset simulation</button>
     </div>
-    <dialog class="long-restart-dialog" id="longRestartDialog" aria-labelledby="longRestartTitle" aria-describedby="longRestartNotice" data-long-only>
+    <dialog class="long-restart-dialog" id="longRestartDialog" aria-labelledby="longRestartTitle" aria-describedby="longRestartNotice">
       <form method="dialog">
         <h2 id="longRestartTitle">Restart Long Only Strategy?</h2>
         <p id="longRestartNotice">All existing paper positions will be closed, current trading performance will be archived, and the strategy will restart automatically with ₹1,00,000 capital and ₹400 initial margin per trade.</p>
@@ -266,7 +266,7 @@
   </section>
   <section class="algo-panel">
     <h2>Performance and trade journal</h2>
-    <details data-long-only><summary>Trading Session History</summary>
+    <details><summary>Trading Session History</summary>
       <div id="longSessions" class="algo-table" tabindex="0" aria-label="Trading Session History"></div>
     </details>
     <div class="algo-actions">
